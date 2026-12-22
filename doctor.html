@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#18332b">
+  <title>르샤인 CRM · 원장님 진단</title>
+  <link rel="icon" href="/assets/crm-192.png">
+  <link rel="apple-touch-icon" href="/assets/crm-192.png">
+  <link rel="manifest" href="/review/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/review/review.css">
+  <script src="/review/shared.js" defer></script>
+  <script src="/review/client.js" defer></script>
+  <script src="/review/doctor.js" defer></script>
+</head>
+<body class="doctor-page">
+  <main class="doctor-shell">
+    <header class="doctor-topbar" id="doctorTopbar">
+      <div class="clinic-wordmark"><span class="brand-mark" aria-hidden="true">L</span><span>LESHINE <small>SCALP CENTER CRM</small></span></div>
+      <div class="account-bar" id="accountBar" hidden>
+        <span id="modeBadge" class="test-mode">원장님</span>
+        <strong id="accountName"></strong>
+        <button id="logoutButton" class="text-button" type="button">로그아웃</button>
+      </div>
+    </header>
+    <section class="login-card" id="accountUnavailable" hidden>
+      <h1>CRM에 연결할 수 없습니다</h1>
+      <a class="text-button" id="returnToLogin" href="/">로그인 화면으로</a>
+    </section>
+    <div id="doctorWorkspace" class="doctor-workspace" hidden>
+      <p id="doctorError" class="workflow-error" role="alert" hidden></p>
+      <p id="doctorNotice" class="doctor-notice" role="status" hidden></p>
+      <section id="caseInbox">
+        <nav class="doctor-list-nav" aria-label="원장 업무 메뉴">
+          <a class="secondary-button" href="/doctor/mobile-settings">모바일 알림 설정</a>
+          <a class="secondary-button doctor-list-action" href="/doctor/completed">완료된 진료</a>
+        </nav>
+        <div class="workspace-heading">
+          <h1 tabindex="-1">진단 요청</h1>
+          <button class="secondary-button doctor-list-action" id="refreshCases" type="button">새로고침</button>
+        </div>
+        <div class="case-list" id="doctorCases"></div>
+        <button class="secondary-button doctor-list-more" id="moreCases" type="button" hidden>진단 요청 더 보기</button>
+      </section>
+      <section id="completedCases" hidden>
+        <a class="text-button" href="/doctor">← 진단 요청 목록</a>
+        <div class="workspace-heading">
+          <h1 tabindex="-1">완료된 진료</h1>
+          <button class="secondary-button doctor-list-action" id="refreshCompleted" type="button">새로고침</button>
+        </div>
+        <div class="case-list" id="doctorCompletedCases"></div>
+        <button class="secondary-button doctor-list-more" id="moreCompleted" type="button" hidden>완료된 진료 더 보기</button>
+      </section>
+      <section id="caseWorkspace" hidden>
+        <button class="text-button" id="returnInbox" type="button">← 진단 요청 목록</button>
+        <div class="workspace-heading" id="caseHeading"><h1 id="caseTitle" tabindex="-1">원장님 진단</h1><span class="status-badge is-pending" id="caseStatus"></span></div>
+        <p id="caseMeta"></p>
+        <div id="doctorChoices" class="route-picker">
+          <button type="button" class="route-card" data-route="diagnosis"><b>진단 확인</b><span>제안 단계와 차팅 초안 확인</span></button>
+          <button type="button" class="route-card" data-route="patient"><b>환자 확인</b><span>등록 사진, 단계 및 소견 편집</span></button>
+        </div>
+        <form id="doctorReviewForm" hidden>
+          <section class="doctor-card">
+            <h2>단계와 차팅</h2>
+            <p class="draft-label" id="suggestionLabel"></p>
+            <div id="doctorGallery" class="doctor-gallery" hidden></div>
+            <label id="doctorStageField">최종 단계 <select id="doctorStage"></select></label>
+            <label>차트 소견 <textarea id="doctorChart" rows="7" maxlength="4000" required aria-describedby="chartHelp"></textarea></label>
+            <p class="draft-label" id="chartHelp">기본 소견의 진단명과 창상피복재 적용 필요성을 확인하고, 필요한 부분을 수정해주세요. 이름과 연락처는 입력하지 마세요.</p>
+            <p id="templateStatus" class="draft-label" hidden></p>
+          </section>
+          <section id="doctorMetricsSection">
+            <h2>세부 상태 점수</h2>
+            <p>항목별 사진을 확인한 뒤 구간을 선택하거나 원형 손잡이를 조작해 점수를 선택해주세요.</p>
+            <div class="doctor-metrics" id="doctorMetrics"></div>
+          </section>
+          <div class="finalize-actions">
+            <p id="confirmError" class="workflow-error" role="alert" hidden></p>
+            <button type="submit" class="primary-button" id="confirmDiagnosis">진단 확정</button>
+          </div>
+        </form>
+        <section id="doctorComplete" class="doctor-card" hidden aria-live="polite">
+          <h2 tabindex="-1" id="savedHeading">진단 확정 완료</h2>
+          <p id="savedDetails"></p><p id="savedChart" class="chart-text"></p>
+          <div id="savedScores" class="doctor-metrics"></div>
+        </section>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -296,7 +296,7 @@ img { display: block; max-width: 100%; }
 }
 
 .upload-zone.is-dragover { border-color: var(--green-700); background: var(--green-50); transform: translateY(-2px); }
-.upload-picker { width: 100%; min-height: 176px; border: 0; background: none; display: grid; place-items: center; align-content: center; gap: 6px; color: var(--ink); }
+.upload-picker { min-height: 176px; display: grid; place-items: center; align-content: center; gap: 8px; padding: 14px; text-align: center; }
 .upload-picker small { color: var(--muted); }
 .upload-icon { width: 42px; height: 42px; margin-bottom: 5px; display: grid; place-items: center; border-radius: 50%; background: var(--green-100); color: var(--green-800); font-size: 22px; }
 
@@ -339,6 +339,14 @@ img { display: block; max-width: 100%; }
 .analysis-view.is-visible { display: grid; }
 .analysis-view h2 { margin: 4px 0 8px; font-size: 32px; letter-spacing: -.04em; }
 .analysis-view > p:not(.eyebrow) { color: var(--muted); }
+.analysis-photos {
+  width: min(100%, 560px);
+  margin: 16px auto 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.analysis-photos img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #e9efeb; border-radius: 8px; }
 .analysis-loader { height: 78px; display: flex; align-items: center; justify-content: center; gap: 9px; }
 .analysis-loader span { width: 13px; height: 13px; border-radius: 50%; background: var(--green-700); animation: bounce 1s infinite ease-in-out; }
 .analysis-loader span:nth-child(2) { animation-delay: .13s; }
@@ -398,7 +406,7 @@ img { display: block; max-width: 100%; }
 .score-card { padding: 20px; display: flex; flex-direction: column; }
 .status-row { align-items: center; color: var(--muted); font-size: 11px; }
 .status-badge { padding: 5px 8px; border-radius: 999px; font-weight: 800; }
-.status-badge.is-pending { background: var(--amber-soft); color: #94631f; }
+.status-badge.is-pending { background: var(--green-50); color: var(--green-800); }
 .status-badge.is-confirmed { background: var(--green-100); color: var(--green-800); }
 .stage-score-row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin: 32px 0 18px; }
 .stage-score-row > div { min-width: 0; }
@@ -801,6 +809,8 @@ img { display: block; max-width: 100%; }
   align-items: stretch;
 }
 
+.progression-grid.is-final-step { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+
 .progression-card {
   min-width: 0;
   padding: 14px;
@@ -865,7 +875,7 @@ img { display: block; max-width: 100%; }
 .progression-arrow small {
   white-space: nowrap;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 13px;
 }
 
 .progression-note,
@@ -1047,7 +1057,7 @@ img { display: block; max-width: 100%; }
 @media (max-width: 1050px) {
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric-card:last-child { grid-column: 1 / -1; }
-  .progression-grid { grid-template-columns: 1fr; }
+  .progression-grid, .progression-grid.is-final-step { grid-template-columns: 1fr; }
   .progression-arrow { min-height: 48px; }
   .progression-arrow span { transform: rotate(90deg); }
   .treatment-layout { grid-template-columns: 1fr; }
@@ -1078,4 +1088,45 @@ img { display: block; max-width: 100%; }
 @media print {
   .metric-card, .progression-card, .hair-comparison-card, .treatment-patient-card, .treatment-plan-card, .diagnosis-summary-card { box-shadow: none; }
   .sample-button { display: none !important; }
+  body:not(.print-preview) .view { display: none !important; }
+  body.print-preview.print-sample #resultView::before { content: "합성 환자 미리보기"; display: block; margin-bottom: 12px; font-weight: bold; }
+}
+
+.review-panel [hidden],
+#previewBadge[hidden] { display: none !important; }
+
+.director-heading { align-self: center; min-width: 0; }
+.preview-label { display: inline-flex; margin-top: 6px; color: var(--green-800); font-size: 12px; font-weight: 750; }
+.director-heading .confirm-button { margin-top: 14px; }
+.director-heading .preview-stage { max-width: 12rem; margin-top: 14px; }
+.director-progress, .director-output {
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 8%);
+}
+.director-progress { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.review-panel .director-progress-title { color: white; font-weight: 750; }
+.director-progress progress { width: min(100%, 300px); height: 8px; accent-color: #87d5b4; }
+#directorEta { font-variant-numeric: tabular-nums; font-size: 12px; }
+.director-motion { display: flex; height: 42px; align-items: center; gap: 6px; }
+.director-motion span {
+  width: 4px;
+  height: 26px;
+  border-radius: 4px;
+  background: #a8e4cb;
+  animation: director-wave 1.35s ease-in-out infinite alternate;
+}
+.director-motion span:nth-child(2), .director-motion span:nth-child(4) { animation-delay: -.22s; }
+.director-motion span:nth-child(3) { animation-delay: -.44s; }
+@keyframes director-wave { from { transform: scaleY(.28); opacity: .65; } to { transform: scaleY(1); opacity: 1; } }
+.director-output dl { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 0 0 14px; }
+.director-output dt { font-size: 12px; color: #bde6d5; }
+.director-output dd { margin: 4px 0 0; font-weight: 700; }
+.director-output h4 { margin: 0 0 7px; }
+.director-output p { overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) {
+  .director-motion span, .analysis-loader span { animation: none; }
 }

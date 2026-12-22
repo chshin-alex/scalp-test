@@ -1,155 +1,129 @@
-const { chromium } = require("playwright");
-const path = require("path");
-
-const BASE_URL = process.env.QA_BASE_URL || "http://127.0.0.1:4173";
-const ALLOWED_STAGES = new Set(["2단계", "2+단계", "3단계", "3+단계", "4단계"]);
-
-async function completeDemo(page, filename = "stage-2-plus.jpg") {
-  await page.getByTestId("start-diagnosis").click();
-  await page.locator("#photoInput").setInputFiles(path.join(__dirname, "assets", filename));
-  const count = await page.locator("#uploadCount").textContent();
-  if (count !== "1") throw new Error(`Expected 1 uploaded photo, got ${count}`);
-  await page.getByTestId("analyze").click();
-  await page.locator("#resultView.is-visible").waitFor({ timeout: 10000 });
+"use strict";
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),os=require("node:os");
+const {once}=require("node:events"),{randomUUID}=require("node:crypto");
+const {chromium}=require("playwright");
+const base="http://127.0.0.1:19986";
+const app=__dirname;
+const output=path.join(app,"test-output");
+fs.mkdirSync(output,{recursive:true});
+const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"leshine-ui-"));
+const state=path.join(tmp,"private");
+async function run(){
+  for(const key of Object.keys(process.env)) if(/^(SCALP_|LESHINE_)/i.test(key))delete process.env[key];
+  fs.mkdirSync(state);
+  const config={clients:[],staffSlots:[{device:"local",id:"staff01",address:"127.0.0.1"}]};
+  fs.writeFileSync(path.join(tmp,"netbird.json"),JSON.stringify(config));
+  Object.assign(process.env,{SCALP_HOST:"127.0.0.1",SCALP_PORT:"19986",SCALP_MODE:"clinic",SCALP_ORIGIN:base,SCALP_DATA_DIR:state,LESHINE_MANAGED:"1"});
+  const {password:doctor}=require("./init.cjs").issueDoctor(state);
+  const {server}=require(path.join(app,"server.cjs"));
+  if(!server.listening)await once(server,"listening");
+  const staff=require(path.join(app,"staff.cjs"))(path.join(state,"photo-v1"),["staff01"]);
+  const password=randomUUID();
+  staff.update({id:"staff01",action:"activate",name:"QA01",password});staff.close();
+  const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_PATH||undefined,args:["--disable-background-networking","--disable-sync","--no-first-run"]});
+  const errors=[];
+  async function login(id,pass,viewport){
+    const page=await browser.newPage({viewport,serviceWorkers:"block"});
+    page.setDefaultTimeout(6500);
+    page.on("pageerror",e=>{errors.push(e.message);console.log("script",e.message.slice(0,130))});
+    await page.route("**/*",r=>r.request().url().startsWith(base+"/")?r.continue():r.abort());
+    await page.goto(base);
+    await page.fill("#loginId",id);await page.fill("#loginPassword",pass);
+    await page.click("#loginForm button");
+    return page;
+  }
+  try{
+    const pc=await login("staff01",password,{width:1320,height:860});
+    await pc.click("#heroStartButton");
+    const files=[2,3,4].map(i=>path.join(app,"assets/stage-"+i+".jpg"));
+    await pc.setInputFiles("#photoInput",files);
+    await pc.click("#analyzeButton");
+    await pc.waitForSelector("#directorStartButton");
+    assert.equal(await pc.locator("#patientGallery img").count(),1);
+    assert.equal(await pc.locator("#photoGrid .photo-card-title b").first().innerText(),"stage-2.jpg");
+    assert.ok(await pc.locator("#printButton").isDisabled());
+    assert.equal(await pc.locator("#stageReferenceGrid .stage-tile").count(),9);
+    assert.equal(await pc.locator("#stageReferenceGrid .is-current").count(),1);
+    assert.equal(await pc.locator("#healthy-comparison .hair-stats").count(),2);
+    assert.match(await pc.innerText("#healthy-comparison"),/0\.08~0\.09/);
+    assert.match(await pc.innerText("#healthy-comparison"),/2~3개/);
+    assert.ok(await pc.locator("#symptomList li").count()>0);
+    assert.equal(await pc.locator("#metricGrid .metric-card>p").count(),3);
+    assert.doesNotMatch(await pc.innerText("#metricGrid"),/원장님 확인 전/);
+    assert.match(await pc.innerText("#progression"),/2~4개월/);
+    assert.equal(await pc.locator(".section-nav a").count(),5);
+    assert.equal(await pc.locator("#loadSampleButton").count(),0);
+    await pc.waitForFunction(()=>[...document.querySelectorAll("#resultView img")].every(i=>i.complete&&i.naturalWidth>0));
+    const proposed=await pc.innerText("#displayStage");
+    assert.ok((await pc.innerText(".stage-tile.is-current b")).startsWith(proposed));
+    await pc.locator("#progression").screenshot({path:path.join(output,"flow-check.png")});
+    await pc.locator("#healthy-comparison").screenshot({path:path.join(output,"compare-check.png")});
+    await pc.locator(".stage-reference").screenshot({path:path.join(output,"stages-check.png")});
+    await pc.emulateMedia({media:"print"});
+    assert.equal(await pc.locator("#resultView").isVisible(),false);
+    await pc.emulateMedia({media:"screen"});
+    console.log("PASS original filename, immediate symptoms and scores explanations, 9 stages, highlighted "+proposed+", progression & comparison, print blocked until confirmed");
+    const uploaded=pc.waitForRequest(r=>new URL(r.url()).pathname==="/api/cases" && r.method()==="POST");
+    await pc.click("#directorStartButton");
+    const uploadedData=(await uploaded).postDataJSON();
+    await pc.getByText(/접수번호 [A-F0-9]{8}/).waitFor();
+    console.log("PASS PC file selection, classifier, gallery, server upload");
+    const phone=await login("doctor",doctor,{width:390,height:844});
+    await phone.click(".case-row");
+    await phone.click('[data-route="diagnosis"]');
+    await phone.waitForSelector("#doctorChart");
+    assert.equal(await phone.inputValue("#doctorChart"),require(path.join(app,"review/shared.js")).defaultChartNote);
+    await phone.fill("#doctorChart","시험용 기록 QA · no patient data");
+    const bands=phone.locator("#doctorMetrics .band-button");
+    for(const i of [1,4,7]) await bands.nth(i).click();
+    phone.once("dialog",d=>d.accept());
+    await phone.click("#confirmDiagnosis");
+    await pc.waitForSelector("#directorOutput");
+    assert.match(await pc.innerText("#directorOpinion"),/no patient data/);
+    assert.ok(await pc.locator("#printButton").isEnabled());
+    await pc.evaluate(()=>{window.print=()=>{window.__report=document.getElementById("confirmedReport");window.__wasAllowed=document.body.classList.contains("print-preview");};});
+    await pc.click("#printButton");
+    await pc.waitForFunction(()=>!!window.__report);
+    const reportStats=await pc.evaluate(()=>({active:window.__wasAllowed,photoCount:window.__report.querySelectorAll("img").length,decoded:[...window.__report.querySelectorAll("img")].every(i=>i.complete&&i.naturalWidth>0),clean:!document.body.classList.contains("print-preview")&&!document.getElementById("confirmedReport")}));
+    assert.ok(reportStats.active&&reportStats.photoCount>=16&&reportStats.decoded&&reportStats.clean,JSON.stringify(reportStats));
+    await pc.emulateMedia({media:"print"});
+    assert.equal(await pc.locator("#resultView").isVisible(),false);
+    assert.equal(await pc.locator("#confirmedReport").count(),0);
+    await pc.evaluate(()=>{document.body.append(window.__report); document.body.classList.add("print-preview")});
+    await pc.pdf({path:path.join(output,"print-check.pdf"),preferCSSPageSize:true,printBackground:true});
+    await pc.evaluate(()=>{window.dispatchEvent(new Event("afterprint"))});
+    await pc.emulateMedia({media:"screen"});
+    console.log("PASS allowed confirmed report with "+reportStats.photoCount+" images, reset ordinary print restrictions");
+    await pc.click("#caseListButton");await pc.click(".case-row");
+    await pc.waitForSelector("#directorOutput");
+    await pc.waitForFunction(()=>[...document.querySelectorAll("#resultView img")].every(i=>i.complete&&i.naturalWidth>0));
+    assert.ok(await pc.locator("#printButton").isEnabled());
+    assert.equal(await pc.locator("#stageReferenceGrid .stage-tile").count(),9);
+    const cases=["2","2+","3","3+","4"];
+    for(const [index,stage] of cases.entries()){
+      const id=randomUUID();
+      const sent=await pc.request.post(base+"/api/cases?role=counselor",{headers:{Origin:base},data:{...uploadedData,id,suggestedStage:stage}});
+      assert.equal(sent.status(),201);
+      await pc.click("#caseListButton");
+      await pc.locator(".case-row").filter({hasText:id.slice(0,8).toUpperCase()}).click();
+      await pc.waitForSelector("#progressionGrid .progression-card");
+      assert.equal(await pc.innerText("#displayStage"),stage+"단계");
+      assert.ok((await pc.innerText(".stage-tile.is-current b")).startsWith(stage+"단계"));
+      const count=stage==="4"?2:3;
+      assert.equal(await pc.locator("#progressionGrid .progression-card").count(),count);
+      assert.equal(await pc.locator("#progressionGrid .progression-arrow").count(),count-1);
+      const cards=await pc.locator("#progressionGrid .progression-card").allInnerTexts();
+      assert.ok(cards[1].includes((cases[index+1]||"4+")+"단계"));
+      assert.ok(cards.at(-1).includes("4+단계"));
+      assert.ok(await pc.locator("#printButton").isDisabled());
+      await pc.waitForFunction(()=>[...document.querySelectorAll("#resultView img")].every(i=>i.complete&&i.naturalWidth>0));
+      console.log("PASS progression",stage,"number of cards",count);
+    }
+    await pc.setViewportSize({width:390,height:844});
+    assert.equal(await pc.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),true);
+    assert.deepEqual(errors,[]);
+    console.log("PASS iPhone-sized view, doctor confirmation, 3 metrics, result sync, case reopen");
+  }finally{await browser.close();server.close()}
 }
-
-(async () => {
-  const browser = await chromium.launch({
-    headless: true,
-    executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-  });
-
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-  const errors = [];
-  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
-  page.on("pageerror", (error) => errors.push(error.message));
-
-  await page.goto(BASE_URL, { waitUntil: "networkidle" });
-  await page.screenshot({ path: "qa-home.png", fullPage: true });
-  await completeDemo(page);
-
-  if (await page.locator("#scoreInput").count()) throw new Error("Legacy global score input is still rendered");
-  const bodyText = await page.locator("body").innerText();
-  if (bodyText.includes("두피 건강 점수")) throw new Error("Legacy global health score copy is still rendered");
-  if (bodyText.includes("품질 확인 필요")) throw new Error("Removed photo-quality state is still rendered");
-
-  const stage = (await page.locator("#displayStage").textContent()).trim();
-  if (!ALLOWED_STAGES.has(stage)) throw new Error(`Unexpected patient stage: ${stage}`);
-  if (stage !== "2+단계") throw new Error(`Expected the 2+ director reference to classify as 2+, got ${stage}`);
-
-  const modelInfo = await page.evaluate(() => ({
-    version: window.ScalpClassifier?.modelVersion,
-    count: window.ScalpClassifier?.referenceCount,
-    directorCount: window.ScalpClassifier?.directorReferenceCount
-  }));
-  if (modelInfo.directorCount !== 39) {
-    throw new Error(`Expected 39 director reference vectors, got ${modelInfo.directorCount}`);
-  }
-  if (modelInfo.count !== 40) throw new Error(`Expected 40 total reference vectors, got ${modelInfo.count}`);
-
-  const representativeStages = [
-    ["2", "stage-0.jpg"],
-    ["2", "stage-1.jpg"],
-    ["2", "stage-1-plus.jpg"],
-    ["2", "stage-2.jpg"],
-    ["2+", "stage-2-plus.jpg"],
-    ["3", "stage-3.jpg"],
-    ["3+", "stage-3-plus.jpg"],
-    ["4", "stage-4.jpg"],
-    ["4", "stage-4-plus.jpg"]
-  ];
-  const representativeResults = await page.evaluate(async (pairs) => {
-    const results = [];
-    for (const [expected, filename] of pairs) {
-      const analysis = await window.ScalpClassifier.analyzePhotos([{
-        id: filename,
-        url: `assets/${filename}`
-      }]);
-      results.push({ expected, actual: analysis.stage });
-    }
-    return results;
-  }, representativeStages);
-  const representativeMismatch = representativeResults.filter((result) => result.expected !== result.actual);
-  if (representativeMismatch.length) {
-    throw new Error(`Representative stage mismatch: ${JSON.stringify(representativeMismatch)}`);
-  }
-
-  const options = await page.locator("#stageSelect option").evaluateAll((nodes) => nodes.map((node) => node.value));
-  if (JSON.stringify(options) !== JSON.stringify(["2", "2+", "3", "3+", "4"])) {
-    throw new Error(`Unexpected stage options: ${options.join(",")}`);
-  }
-
-  const referenceCount = await page.locator("#stageReferenceGrid .stage-tile").count();
-  if (referenceCount !== 9) throw new Error(`Expected 9 reference stages, got ${referenceCount}`);
-  const stageSources = await page.locator("#stageReferenceGrid img").evaluateAll((nodes) => nodes.map((node) => new URL(node.src).pathname));
-  const severeSources = stageSources.slice(3);
-  if (new Set(severeSources).size !== 6) throw new Error(`Expected unique 2–4+ stage images, got ${severeSources.join(",")}`);
-  const unloadedStageImages = await page.locator("#stageReferenceGrid img").evaluateAll((nodes) => nodes.filter((node) => !node.complete || node.naturalWidth === 0).length);
-  if (unloadedStageImages) throw new Error(`Stage reference images failed to load: ${unloadedStageImages}`);
-
-  const metricCount = await page.locator("#metricGrid .metric-card").count();
-  if (metricCount !== 3) throw new Error(`Expected 3 metric cards, got ${metricCount}`);
-  const metricScores = await page.locator(".metric-score-row strong").evaluateAll((nodes) => nodes.map((node) => Number(node.textContent)));
-  if (metricScores.some((score) => !Number.isInteger(score) || score < 1 || score > 30)) {
-    throw new Error(`Metric score out of range: ${metricScores.join(",")}`);
-  }
-
-  const progressionCount = await page.locator("[data-progression-card]").count();
-  if (progressionCount !== 3) throw new Error(`Expected 3 progression cards, got ${progressionCount}`);
-  const progressionDurations = await page.locator(".progression-arrow small").allTextContents();
-  if (JSON.stringify(progressionDurations) !== JSON.stringify(["2–4개월", "8–16개월"])) {
-    throw new Error(`Unexpected 2+ stage progression durations: ${progressionDurations.join(",")}`);
-  }
-
-  await page.locator("#stageSelect").selectOption("4");
-  await page.getByTestId("confirm-review").click();
-  if (await page.locator("#reviewError").isHidden()) throw new Error("Changed stage should require a reason");
-  await page.locator("#changeReason").fill("원장 육안 검토 결과");
-  await page.getByTestId("confirm-review").click();
-
-  const status = (await page.locator("#reviewStatus").textContent()).trim();
-  if (status !== "의료진 확정") throw new Error(`Expected confirmed status, got ${status}`);
-  const countText = (await page.locator("#requiredTreatmentCount").textContent()).trim();
-  const enhanced = (await page.locator("#enhancedTreatmentTitle").textContent()).trim();
-  if (countText !== "30–40회") throw new Error(`Unexpected treatment count: ${countText}`);
-  if (enhanced !== "보톡스 + 엑소좀") throw new Error(`Unexpected enhanced treatment: ${enhanced}`);
-
-  await page.locator("#handoffButton").click();
-  const handoff = (await page.locator("#handoffButton").textContent()).trim();
-  if (handoff !== "상담 인계 완료") throw new Error(`Expected handoff completion, got ${handoff}`);
-  await page.screenshot({ path: "qa-result.png", fullPage: true });
-
-  for (const [filename, expected] of [["stage-1-plus.jpg", "2"], ["stage-4-plus.jpg", "4"]]) {
-    await page.goto(BASE_URL);
-    await completeDemo(page, filename);
-    const shown = (await page.locator("#displayStage").textContent()).trim();
-    const selected = await page.locator("#stageSelect").inputValue();
-    if (shown !== `${expected}단계` || selected !== expected) {
-      throw new Error(`Patient stage constraint failed for ${filename}: ${shown} / ${selected}`);
-    }
-    await page.getByTestId("confirm-review").click();
-    if ((await page.locator("#reviewStatus").textContent()).trim() !== "의료진 확정") {
-      throw new Error(`Cannot confirm bounded stage for ${filename}`);
-    }
-  }
-
-  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  const mobileErrors = [];
-  mobile.on("console", (message) => { if (message.type() === "error") mobileErrors.push(message.text()); });
-  mobile.on("pageerror", (error) => mobileErrors.push(error.message));
-  await mobile.goto(BASE_URL, { waitUntil: "networkidle" });
-  await mobile.locator("#heroStartButton").click();
-  await mobile.locator("#loadSampleButton").click();
-  await mobile.getByTestId("analyze").click();
-  await mobile.locator("#resultView.is-visible").waitFor({ timeout: 5000 });
-  const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  if (overflow > 1) throw new Error(`Mobile horizontal overflow: ${overflow}px`);
-  await mobile.screenshot({ path: "qa-mobile.png", fullPage: true });
-
-  if (errors.length || mobileErrors.length) throw new Error(`Browser errors: ${[...errors, ...mobileErrors].join(" | ")}`);
-  await browser.close();
-  process.stdout.write("QA_SMOKE_OK\n");
-})().catch((error) => {
-  process.stderr.write(`${error.stack}\n`);
-  process.exit(1);
-});
+run().then(()=>process.exit(0),e=>{console.error(e.message.slice(0,300));process.exit(1)}).finally(()=>{});
+process.on("exit",()=>{if(path.dirname(tmp)===os.tmpdir()&&path.basename(tmp).startsWith("leshine-ui-"))try{fs.rmSync(tmp,{recursive:true,force:true})}catch{}});

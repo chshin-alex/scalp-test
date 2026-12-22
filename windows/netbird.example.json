@@ -1,0 +1,25 @@
+{
+  "localOnly": true,
+  "name": "replace-me.lancert.dev",
+  "ip": "fd00:1234::1",
+  "ipv4": "100.64.0.1",
+  "clients": [
+    "fd00:1234::2"
+  ],
+  "doctorClients": [
+    "fd00:1234::2"
+  ],
+  "aliases4": [
+    {
+      "ip": "fd00:1234::2",
+      "ip4": "100.64.0.2"
+    }
+  ],
+  "staffSlots": [
+    {
+      "id": "staff01",
+      "device": "local",
+      "address": "127.0.0.1"
+    }
+  ]
+}

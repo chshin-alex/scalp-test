@@ -5,7 +5,8 @@
   const MAX_BYTES = 10 * 1024 * 1024;
   const ACCEPTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
   const ALL_STAGES = ["0", "1", "1+", "2", "2+", "3", "3+", "4", "4+"];
-  const PATIENT_STAGES = ALL_STAGES.slice(ALL_STAGES.indexOf("2"), ALL_STAGES.indexOf("4") + 1);
+  const { stages: PATIENT_STAGES, metrics: metricDefinitions, bandFor, getProgression } = window.ScalpReview;
+  const { request, roleUrl, mountAccount, encodePhoto, reportError, buildCaseList, formatTime, labels, trackLabels } = window.ReviewClient;
 
   const stageData = {
     "0": {
@@ -130,41 +131,38 @@
     "4+": { required: "의료진 우선 평가", count: "개별 치료계획 수립", enhanced: "중증 관리 프로토콜 검토" }
   };
 
-  const metricDefinitions = [
-    { key: "sensitivity", label: "민감성(붉음)", icon: "R" },
-    { key: "scale", label: "각질", icon: "S" },
-    { key: "oil", label: "유분", icon: "O" }
-  ];
-
   const state = {
     photos: [],
     primaryPhotoId: null,
     galleryPhotoId: null,
-    suggestedStage: "3+",
-    finalStage: "3+",
-    metrics: { sensitivity: 18, scale: 12, oil: 24 },
-    confidence: 0,
-    analysisWarnings: [],
-    confirmed: false,
-    handedOff: false
+    suggestedStage: null,
+    finalStage: null,
+    review: null,
+    requestId: null
   };
 
   const $ = (id) => document.getElementById(id);
-  const views = { home: $("homeView"), upload: $("uploadView"), analysis: $("analysisView"), result: $("resultView") };
+  const views = { home: $("homeView"), upload: $("uploadView"), analysis: $("analysisView"), result: $("resultView"), cases: $("casesView") };
   const photoInput = $("photoInput");
   const uploadZone = $("uploadZone");
+  const photoAnalysisAvailable = Boolean(window.ScalpClassifier?.referenceCount);
   const photoGrid = $("photoGrid");
   const analyzeButton = $("analyzeButton");
-  const stageSelect = $("stageSelect");
-  const reviewForm = $("reviewForm");
   const handoffButton = $("handoffButton");
   const footerHandoffButton = $("footerHandoffButton");
   let analysisTimers = [];
+  let analysisRun = 0;
+  let reviewTimer;
+  let pollingCaseId;
+  let activeView = "home";
+  let viewVersion = 0;
   let toastTimer = null;
 
   function showView(name) {
+    activeView = name;
+    viewVersion++;
     Object.entries(views).forEach(([key, node]) => node.classList.toggle("is-visible", key === name));
-    const titles = { home: "두피 진단", upload: "두피 사진 등록", analysis: "두피 분석", result: "두피 진단 결과" };
+    const titles = { home: "두피 진단", upload: "두피 사진 등록", analysis: "두피 분석", result: "두피 진단 결과", cases: "진단 요청" };
     $("pageTitle").textContent = titles[name];
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -189,12 +187,15 @@
     const accepted = [];
     const errors = [];
     const remaining = MAX_PHOTOS - state.photos.length;
-    Array.from(fileList).slice(0, remaining).forEach((file) => {
-      if (!ACCEPTED_TYPES.has(file.type)) errors.push(`${file.name}: 지원하지 않는 형식입니다.`);
+    let reachedLimit = false;
+    for (const file of fileList) {
+      if (accepted.length >= remaining) reachedLimit = true;
+      else if (!ACCEPTED_TYPES.has(file.type)) errors.push(`${file.name}: 지원하지 않는 형식입니다.`);
+      else if (!file.size) errors.push(`${file.name}: 빈 파일입니다.`);
       else if (file.size > MAX_BYTES) errors.push(`${file.name}: 10MB를 초과했습니다.`);
       else accepted.push(file);
-    });
-    if (fileList.length > remaining) errors.push(`최대 ${MAX_PHOTOS}장까지만 등록할 수 있습니다.`);
+    }
+    if (reachedLimit) errors.push(`최대 ${MAX_PHOTOS}장까지만 등록할 수 있습니다.`);
     return { accepted, errors };
   }
 
@@ -211,37 +212,11 @@
   }
 
   function addPhotos(fileList) {
+    if (!fileList?.length) return;
     const { accepted, errors } = validateFiles(fileList);
     accepted.forEach((file) => state.photos.push(createPhotoFromFile(file)));
     if (!state.primaryPhotoId && state.photos[0]) state.primaryPhotoId = state.photos[0].id;
     showValidation(errors.join(" "));
-    renderUploadPhotos();
-  }
-
-  function loadSamplePhotos() {
-    const samples = [
-      { name: "원장선정-2단계-참고.jpg", url: "assets/stage-2.jpg" },
-      { name: "원장선정-3단계-참고.jpg", url: "assets/stage-3.jpg" },
-      { name: "원장선정-4단계-참고.jpg", url: "assets/stage-4.jpg" }
-    ];
-    const remaining = MAX_PHOTOS - state.photos.length;
-    if (remaining === 0) {
-      showValidation("최대 6장까지 등록되어 있습니다.");
-      return;
-    }
-    samples.slice(0, remaining).forEach((sample, index) => {
-      state.photos.push({
-        id: `sample-${Date.now()}-${index}`,
-        name: sample.name,
-        type: "image/jpeg",
-        size: 0,
-        url: sample.url,
-        ownedUrl: false,
-        synthetic: true
-      });
-    });
-    if (!state.primaryPhotoId) state.primaryPhotoId = state.photos[0].id;
-    showValidation("");
     renderUploadPhotos();
   }
 
@@ -268,6 +243,7 @@
       title.className = "photo-card-title";
       const name = document.createElement("b");
       name.textContent = photo.name;
+      name.title = photo.name;
       title.appendChild(name);
       if (state.primaryPhotoId === photo.id) {
         const tag = document.createElement("span");
@@ -277,7 +253,7 @@
       }
       const meta = document.createElement("p");
       meta.className = "photo-meta";
-      meta.textContent = `${photo.synthetic ? "DIRECTOR REFERENCE" : photo.type.replace("image/", "").toUpperCase()} · ${formatBytes(photo.size)}`;
+      meta.textContent = `${photo.type.replace("image/", "").toUpperCase()} · ${formatBytes(photo.size)}`;
       const actions = document.createElement("div");
       actions.className = "photo-card-actions";
       if (state.primaryPhotoId !== photo.id) actions.appendChild(createActionButton("대표 지정", () => { state.primaryPhotoId = photo.id; renderUploadPhotos(); }));
@@ -289,12 +265,15 @@
       photoGrid.appendChild(card);
     });
     $("uploadCount").textContent = String(state.photos.length);
-    analyzeButton.disabled = state.photos.length === 0;
+    analyzeButton.disabled = state.photos.length === 0 || (!photoAnalysisAvailable);
     $("photoPickerButton").disabled = state.photos.length >= MAX_PHOTOS;
-    $("loadSampleButton").disabled = state.photos.length >= MAX_PHOTOS;
+
+
     $("uploadHelper").textContent = state.photos.length === 0
       ? "사진을 1장 이상 등록하면 분석을 시작할 수 있습니다."
-      : `${state.photos.length}장 등록됨 · 서버에 저장하지 않습니다.`;
+      : !photoAnalysisAvailable
+        ? `${state.photos.length}장 등록됨 · 사진 분석 모델을 불러오지 못했습니다.`
+        : `${state.photos.length}장 등록됨 · 사진 분석은 이 브라우저에서 진행합니다.`;
   }
 
   function movePhoto(from, to) {
@@ -308,39 +287,27 @@
     if (!photo || !window.confirm("이 사진을 진단 세션에서 삭제할까요?")) return;
     if (photo.ownedUrl) URL.revokeObjectURL(photo.url);
     state.photos = state.photos.filter((item) => item.id !== id);
+
     if (state.primaryPhotoId === id) state.primaryPhotoId = state.photos[0]?.id || null;
     renderUploadPhotos();
   }
 
   function clearPhotos() {
     state.photos.forEach((photo) => { if (photo.ownedUrl) URL.revokeObjectURL(photo.url); });
+    $("analysisPhotos").replaceChildren();
+    $("progressionGrid").replaceChildren();
+    $("stageReferenceGrid").replaceChildren();
+    $("printButton").disabled = true;
     state.photos = [];
     state.primaryPhotoId = null;
     state.galleryPhotoId = null;
-    state.confidence = 0;
-    state.analysisWarnings = [];
-    state.confirmed = false;
-    state.handedOff = false;
+
+    resetDirectorReview();
     renderUploadPhotos();
   }
 
   function getPrimaryPhoto() {
     return state.photos.find((photo) => photo.id === state.primaryPhotoId) || state.photos[0] || null;
-  }
-
-  function getNextStage(stage) {
-    const transitions = {
-      "0": "1",
-      "1": "1+",
-      "1+": "2",
-      "2": "2+",
-      "2+": "3",
-      "3": "3+",
-      "3+": "4",
-      "4": "4+",
-      "4+": "4+"
-    };
-    return transitions[stage] || "4+";
   }
 
   function renderPatientGallery() {
@@ -385,6 +352,7 @@
     ALL_STAGES.forEach((stageKey) => {
       const data = stageData[stageKey];
       const tile = document.createElement("article");
+      if (stageKey === state.finalStage) tile.setAttribute("aria-current", "step");
       tile.className = `stage-tile${stageKey === state.finalStage ? " is-current" : ""}`;
       const imageWrap = document.createElement("div");
       imageWrap.className = "stage-tile-image";
@@ -394,7 +362,7 @@
       imageWrap.appendChild(image);
       if (stageKey !== "0") {
         const assetBadge = document.createElement("span");
-        assetBadge.textContent = "원장 선정 대표사진";
+        assetBadge.textContent = "합성 참고 이미지";
         imageWrap.appendChild(assetBadge);
       }
       const text = document.createElement("div");
@@ -408,23 +376,14 @@
     });
   }
 
-  function getMetricPhoto(index) {
-    return state.photos[index] || state.photos[0] || null;
-  }
-
-  function getSeverityLabel(score) {
-    if (score <= 10) return "매우 심각";
-    if (score <= 20) return "심각";
-    return "주의";
-  }
-
   function renderMetricCards() {
     const grid = $("metricGrid");
     const data = stageData[state.finalStage];
     grid.replaceChildren();
     metricDefinitions.forEach((metric, index) => {
-      const score = state.metrics[metric.key];
-      const photo = getMetricPhoto(index);
+      const result = state.review?.result;
+      const score = result?.scores[metric.key];
+      const photo = state.photos[result?.photoIndices[metric.key] ?? index] || getPrimaryPhoto();
       const card = document.createElement("article");
       card.className = "metric-card";
       card.dataset.metric = metric.key;
@@ -435,48 +394,49 @@
       const title = document.createElement("div");
       const heading = document.createElement("h4");
       heading.textContent = metric.label;
-      const severity = document.createElement("small");
-      severity.textContent = getSeverityLabel(score);
-      title.append(heading, severity);
+      title.append(heading);
       head.append(icon, title);
       const imageWrap = document.createElement("div");
       imageWrap.className = "metric-image";
       if (photo) {
         const image = document.createElement("img");
         image.src = photo.url;
-        image.alt = `${metric.label} 상태 참고 사진`;
+        image.alt = "등록한 두피 사진";
         imageWrap.appendChild(image);
       }
-      const scoreRow = document.createElement("div");
-      scoreRow.className = "metric-score-row";
-      const scoreText = document.createElement("strong");
-      scoreText.textContent = String(score);
-      const outOf = document.createElement("span");
-      outOf.textContent = "/ 30";
-      scoreRow.append(scoreText, outOf);
-      const gauge = document.createElement("div");
-      gauge.className = "metric-gauge";
-      gauge.setAttribute("role", "img");
-      gauge.setAttribute("aria-label", `${metric.label} 점수 ${score}점, 1에 가까울수록 심각`);
-      const track = document.createElement("div");
-      track.className = "metric-gauge-track";
-      const marker = document.createElement("span");
-      marker.className = "metric-gauge-marker";
-      marker.style.left = `${((score - 1) / 29) * 100}%`;
-      track.appendChild(marker);
-      const labels = document.createElement("div");
-      labels.className = "metric-gauge-labels";
-      const serious = document.createElement("span");
-      serious.textContent = "심각 1";
-      const normal = document.createElement("span");
-      normal.textContent = "정상 30";
-      labels.append(serious, normal);
-      gauge.append(track, labels);
       const description = document.createElement("p");
       description.textContent = data.metrics[metric.key];
-      card.append(head, imageWrap, scoreRow, gauge, description);
+      card.append(head, imageWrap);
+      if (score !== undefined) card.append(buildScoreDisplay(metric.label, score));
+      card.append(description);
       grid.appendChild(card);
     });
+  }
+
+  function buildScoreDisplay(label, score) {
+    const container = document.createElement("div");
+    container.className = "metric-score-display";
+    const value = document.createElement("div");
+    value.className = "metric-score-row";
+    const number = document.createElement("strong");
+    number.textContent = String(score);
+    const denominator = document.createElement("span");
+    denominator.textContent = `/ 100 · ${bandFor(score).label}`;
+    value.append(number, denominator);
+
+    const gauge = document.createElement("div");
+    gauge.className = "metric-gauge";
+    gauge.setAttribute("role", "img");
+    gauge.setAttribute("aria-label", `${label} ${score}/100, ${bandFor(score).label}`);
+    const track = document.createElement("div");
+    track.className = "metric-gauge-track clinical-track";
+    const marker = document.createElement("span");
+    marker.className = "metric-gauge-marker clinical-marker";
+    marker.style.left = `${score}%`;
+    track.append(marker);
+    gauge.append(track, trackLabels());
+    container.append(value, gauge);
+    return container;
   }
 
   function buildProgressionCard(kind, stageKey, photoUrl, title, description) {
@@ -500,36 +460,36 @@
   function buildProgressionArrow(durationText) {
     const arrow = document.createElement("div");
     arrow.className = "progression-arrow";
-    arrow.setAttribute("aria-hidden", "true");
     const icon = document.createElement("span");
     icon.textContent = "→";
+    icon.setAttribute("aria-hidden", "true");
     const duration = document.createElement("small");
     duration.textContent = durationText;
     arrow.append(icon, duration);
     return arrow;
   }
 
-  function getCumulativeProgressionDuration(fromStage, toStage = "4+") {
-    const fromIndex = ALL_STAGES.indexOf(fromStage);
-    const toIndex = ALL_STAGES.indexOf(toStage);
-    if (fromIndex < 0 || toIndex < fromIndex) return "2–4개월";
-    const stageCount = Math.max(1, toIndex - fromIndex + 1);
-    return `${stageCount * 2}–${stageCount * 4}개월`;
-  }
-
   function renderProgression() {
     const grid = $("progressionGrid");
     const primary = getPrimaryPhoto();
     const current = state.finalStage;
-    const next = getNextStage(current);
+    const progression = getProgression(current);
     grid.replaceChildren();
-    grid.append(
-      buildProgressionCard("current", current, primary?.url || stageData[current].image, "현재 상태", stageData[current].label),
-      buildProgressionArrow("2–4개월"),
-      buildProgressionCard("next", next, stageData[next].image, "다음 단계 예시", stageData[next].summary),
-      buildProgressionArrow(getCumulativeProgressionDuration(next)),
-      buildProgressionCard("worst", "4+", stageData["4+"].image, "최악 상태 예시", stageData["4+"].summary)
-    );
+    grid.append(buildProgressionCard("current", current, primary?.url || stageData[current].image, "현재 상태", stageData[current].label));
+    grid.classList.toggle("is-final-step", !progression?.finalDuration);
+    if (!progression) return;
+
+    const { next, nextDuration, finalDuration } = progression;
+    const last = stageData["4+"];
+    grid.append(buildProgressionArrow(nextDuration));
+    if (finalDuration) {
+      grid.append(
+        buildProgressionCard("next", next, stageData[next].image, "다음 단계 예시", stageData[next].summary),
+        buildProgressionArrow(finalDuration)
+      );
+    }
+    const label = finalDuration ? "최악 상태 예시" : "다음 단계 · 최악 상태 예시";
+    grid.append(buildProgressionCard("worst", "4+", last.image, label, last.summary));
   }
 
   function renderTreatmentPlan() {
@@ -543,36 +503,22 @@
       $("treatmentPatientImage").appendChild(image);
     }
     $("treatmentStage").textContent = `${state.finalStage}단계`;
+    const confirmed = Boolean(state.review?.result);
+    $("treatmentStageCaption").textContent = confirmed ? "원장님 확정 단계" : "사진 분석 제안 단계";
     $("treatmentPatientSummary").textContent = stageData[state.finalStage].summary;
-    $("requiredTreatmentTitle").textContent = guideline.required;
-    $("requiredTreatmentCount").textContent = guideline.count;
-    $("enhancedTreatmentTitle").textContent = guideline.enhanced;
-    $("treatmentStatus").textContent = state.confirmed ? "의료진 확정 기준" : "예상 치료안 · 확정 전";
-  }
-
-  function renderCases() {
-    const current = state.finalStage;
-    const adjacent = getNextStage(current);
-    $("caseAStartImage").src = stageData[current].image;
-    $("caseAStartImage").alt = `${current}단계 참고 이미지`;
-    $("caseAStartLabel").textContent = `${current}단계 시작 참고`;
-    $("caseBStartImage").src = stageData[adjacent].image;
-    $("caseBStartImage").alt = `${adjacent}단계 참고 이미지`;
-    $("caseBStartLabel").textContent = `${adjacent}단계 인접 참고`;
+    $("treatmentHeading").textContent = confirmed ? "권고 치료안" : "치료 상담";
+    $("requiredTreatmentTitle").textContent = confirmed ? guideline.required : "원장님 진단 확정 후 표시";
+    $("requiredTreatmentCount").textContent = confirmed ? guideline.count : "";
+    $("enhancedTreatmentTitle").textContent = confirmed ? guideline.enhanced : "원장님 진단 확정 후 표시";
+    $("treatmentStatus").textContent = confirmed ? "원장님 진단 기준" : "원장 확인 전";
   }
 
   function updateHandoffButtons() {
-    if (state.handedOff) {
-      handoffButton.textContent = "상담 인계 완료";
-      footerHandoffButton.textContent = "상담 인계 완료";
-      handoffButton.disabled = true;
-      footerHandoffButton.disabled = true;
-      return;
-    }
-    handoffButton.textContent = "상담 인계";
-    footerHandoffButton.textContent = "상담실장에게 인계";
-    handoffButton.disabled = !state.confirmed;
-    footerHandoffButton.disabled = !state.confirmed;
+    const { handedOff, result } = state.review || {};
+    handoffButton.hidden = footerHandoffButton.hidden = Boolean(handedOff);
+    handoffButton.disabled = footerHandoffButton.disabled = !result || Boolean(handedOff);
+    $("printButton").disabled = !result;
+    $("handoffNote").textContent = handedOff ? "상담실 인계가 저장되었습니다." : "원장님이 확인한 결과로 상담을 진행합니다.";
   }
 
   function updateDiagnosisUI() {
@@ -582,18 +528,18 @@
     $("stageSummary").textContent = data.summary;
     renderList("symptomList", data.symptoms);
     const status = $("reviewStatus");
-    status.textContent = state.confirmed ? "의료진 확정" : "39장 유사도 제안 · 미확정";
-    status.className = `status-badge ${state.confirmed ? "is-confirmed" : "is-pending"}`;
-    $("modelVersion").textContent = window.ScalpClassifier.modelVersion;
-    $("analysisEvidence").textContent = `원장 선정 39장 전체 특징값과 등록 사진 ${state.photos.length}장을 비교했습니다. 단계 유사도 신뢰도 ${state.confidence}% · 최종 확정은 의료진이 진행합니다.`;
-    $("analysisWarnings").textContent = state.analysisWarnings.length
-      ? `촬영 확인: ${state.analysisWarnings.join(" · ")}`
-      : "촬영 품질 경고 없음 · 흐림·강한 반사·비질환 소견은 의료진이 별도 제외합니다.";
+    const confirmed = Boolean(state.review?.result);
+    status.textContent = labels[state.review?.status] || "사진 분석 완료";
+    status.className = `status-badge ${confirmed ? "is-confirmed" : "is-pending"}`;
+    $("stageCaption").textContent = confirmed ? "원장님 확정 단계" : "사진 분석 제안 단계";
+    $("metricsCaption").textContent = confirmed ? "원장님이 사진을 검토해 확정한 점수" : "등록 사진과 제안 단계의 항목별 설명";
+    document.querySelectorAll("img[data-reference]").forEach(img => {
+      if (!img.hasAttribute("src")) img.src = img.dataset.reference;
+    });
     renderStageReference();
     renderMetricCards();
     renderProgression();
     renderTreatmentPlan();
-    renderCases();
     updateHandoffButtons();
   }
 
@@ -602,16 +548,10 @@
       throw new Error("허용된 환자 결과 단계를 확인할 수 없습니다.");
     }
     state.suggestedStage = assessment.stage;
+    $("backUploadButton").hidden = false;
     state.finalStage = state.suggestedStage;
-    state.metrics = assessment.metrics;
-    state.confidence = assessment.confidence;
-    state.analysisWarnings = assessment.warnings;
-    state.confirmed = false;
-    state.handedOff = false;
-    stageSelect.value = state.finalStage;
-    $("changeReason").value = "";
-    $("reviewNote").value = "";
-    $("reviewError").hidden = true;
+    resetDirectorReview();
+    renderDirectorPanel();
     $("analysisDate").textContent = new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
     renderPatientGallery();
     updateDiagnosisUI();
@@ -620,6 +560,7 @@
   function clearAnalysisTimers() {
     analysisTimers.forEach((timer) => window.clearTimeout(timer));
     analysisTimers = [];
+    analysisRun += 1;
   }
 
   function setAnalysisStep(activeIndex) {
@@ -629,86 +570,260 @@
     });
   }
 
+  function renderAnalysisPhotos(photos) {
+    const previews = photos.map((photo, index) => {
+      const preview = document.createElement("img");
+      preview.src = photo.url;
+      preview.alt = `분석 중인 두피 사진 ${index + 1}`;
+      return preview;
+    });
+    $("analysisPhotos").replaceChildren(...previews);
+  }
+
   function startAnalysis() {
     if (state.photos.length === 0) return;
-    if (!window.ScalpClassifier || window.ScalpClassifier.directorReferenceCount !== 39) {
-      showValidation("39장 기준 모델을 불러오지 못했습니다. 페이지를 새로고침해주세요.");
+    if (!photoAnalysisAvailable) {
+      showValidation("사진 분석 모델을 불러오지 못했습니다. 서버 파일을 확인한 뒤 다시 열어주세요.");
       showView("upload");
       return;
     }
     clearAnalysisTimers();
+    const run = analysisRun;
+    const photos = [...state.photos];
+
     analyzeButton.disabled = true;
+    renderAnalysisPhotos(photos);
     setAnalysisStep(0);
     showView("analysis");
     analysisTimers.push(window.setTimeout(() => setAnalysisStep(1), 260));
     analysisTimers.push(window.setTimeout(() => setAnalysisStep(2), 620));
     analysisTimers.push(window.setTimeout(async () => {
       try {
-        const assessment = await window.ScalpClassifier.analyzePhotos(state.photos);
+        const assessment = await window.ScalpClassifier.analyzePhotos(photos);
+        if (run !== analysisRun) return;
         prepareResult(assessment);
         showView("result");
-      } catch (error) {
+      } catch {
+        if (run !== analysisRun) return;
         showView("upload");
-        showValidation(error instanceof Error ? error.message : "사진 분석 중 오류가 발생했습니다.");
+        showValidation("사진을 읽지 못했습니다. 등록한 사진을 확인한 뒤 다시 시도해주세요.");
       } finally {
-        analyzeButton.disabled = state.photos.length === 0;
+        if (run === analysisRun) analyzeButton.disabled = state.photos.length === 0;
       }
     }, 980));
   }
 
-  function confirmReview(event) {
-    event.preventDefault();
-    const selectedStage = stageSelect.value;
-    const reason = $("changeReason").value.trim();
-    if (!PATIENT_STAGES.includes(selectedStage)) {
-      $("reviewError").textContent = "허용된 환자 결과 단계를 선택해주세요.";
-      $("reviewError").hidden = false;
-      return;
+  function resetDirectorReview() {
+    clearInterval(reviewTimer);
+    reviewTimer = undefined;
+    state.review = null;
+    state.requestId = null;
+    $("directorStartButton").disabled = false;
+    $("notifyAgain").disabled = false;
+    $("directorError").hidden = true;
+    $("directorOpinion").textContent = "";
+    $("directorSignedBy").textContent = "";
+  }
+
+  function renderDirectorPanel() {
+    const item = state.review;
+    const result = item?.result;
+    $("ticket").textContent = item ? "접수번호 " + item.ticket : "서버 저장 전";
+    const status = item?.status;
+    const pushText = {
+      queued: "모바일 알림을 보내는 중입니다.",
+      sent: "담당 원장 알림 서비스에 전송했습니다.",
+      unavailable: "등록된 모바일 알림 기기가 없습니다. 원장님 진단 목록에서도 요청을 열 수 있습니다.",
+      failed: "모바일 알림 전송에 실패했습니다. 담당 원장님 화면에서도 요청을 확인할 수 있습니다."
+    };
+    $("directorIntro").textContent = status === "requested"
+      ? `확인 요청 중 · ${item.assignedName}. ${pushText[item.pushStatus] || ""}`
+      : status === "reviewing" ? `${item.assignedName}이 요청을 확인했습니다.`
+      : status === "complete" ? "확정된 단계와 차트 소견을 상담에 사용합니다."
+      : "사진을 서버에 저장한 뒤 담당 원장님에게 확인을 요청합니다.";
+    $("directorStartButton").hidden = Boolean(item);
+    $("doctorAssignment").hidden = Boolean(item);
+    $("notifyAgain").hidden = status !== "requested" || !["failed", "unavailable"].includes(item.pushStatus);
+    $("directorProgress").hidden = status !== "reviewing";
+    $("directorOutput").hidden = !result;
+    if (result) {
+      $("directorOpinionTitle").textContent = `${result.stage}단계 · 원장님 소견`;
+      $("directorSignedBy").textContent = `${result.doctorName} · ${formatTime(result.confirmedAt)} 확정`;
+      $("directorOpinion").textContent = result.chart;
     }
-    if (selectedStage !== state.suggestedStage && !reason) {
-      $("reviewError").textContent = "제안 단계와 다르게 확정할 때는 수정 사유를 입력해주세요.";
-      $("reviewError").hidden = false;
-      $("changeReason").focus();
-      return;
+  }
+
+  function showMetricSection() {
+    const heading = $("metricsHeading");
+    heading.focus({ preventScroll: true });
+    $("scalp-metrics").scrollIntoView({
+      block: "start",
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"
+    });
+  }
+
+  function applyReview(item, moveToMetrics = false) {
+    const newlyConfirmed = Boolean(item.result && !state.review?.result);
+    state.review = item;
+    state.finalStage = item.result?.stage || item.suggestedStage;
+    $("directorError").hidden = true;
+    renderDirectorPanel();
+    updateDiagnosisUI();
+    if (item.result) clearInterval(reviewTimer);
+    if (newlyConfirmed && moveToMetrics) showMetricSection();
+  }
+
+  function watchReview() {
+    clearInterval(reviewTimer);
+    if (state.review.result) return;
+    reviewTimer = setInterval(async () => {
+      const id = state.review?.id;
+      if (activeView !== "result" || !id || state.review.result || pollingCaseId === id) return;
+      pollingCaseId = id;
+      try {
+        const item = await request(`/api/cases/${id}`);
+        if (activeView !== "result" || id !== state.review?.id || state.review.result) return;
+        if (item.status !== state.review.status || item.pushStatus !== state.review.pushStatus) {
+          applyReview(item, true);
+        } else {
+          $("directorError").hidden = true;
+        }
+      } catch (error) {
+        if (id === state.review?.id) reportError(error, $("directorError"));
+      } finally {
+        if (pollingCaseId === id) pollingCaseId = undefined;
+      }
+    }, 1500);
+  }
+
+  async function startDirectorReview() {
+    if (state.review || activeView !== "result") return;
+    const start = $("directorStartButton");
+    const assignedDoctor = $("assignedDoctor").value;
+    start.disabled = true;
+    const version = viewVersion;
+    state.requestId ||= crypto.randomUUID();
+    const id = state.requestId;
+    const suggestedStage = state.suggestedStage;
+    const primaryIndex = state.photos.findIndex((photo) => photo.id === getPrimaryPhoto().id);
+
+    try {
+      start.textContent = "전송 중…";
+      const photos = [];
+      for (const photo of state.photos) photos.push(await encodePhoto(photo));
+      if (version !== viewVersion) return;
+      const item = await request("/api/cases", { id, photos, suggestedStage, primaryIndex, source:"file-v1", assignedDoctor });
+      if (version !== viewVersion) return;
+      $("backUploadButton").hidden = true;
+      applyReview(item);
+      watchReview();
+    } catch (error) {
+      if (version === viewVersion) reportError(error, $("directorError"));
+    } finally {
+      start.textContent = "서버 저장 및 원장님 요청";
+      if (version === viewVersion) start.disabled = false;
     }
-    state.finalStage = selectedStage;
-    state.confirmed = true;
-    state.handedOff = false;
-    $("reviewError").hidden = true;
-    updateDiagnosisUI();
-    showToast("의료진 확정 결과가 저장되었습니다. (로컬 데모)");
   }
 
-  function previewStageChange() {
-    if (!PATIENT_STAGES.includes(stageSelect.value)) return;
-    state.finalStage = stageSelect.value;
-    state.confirmed = false;
-    state.handedOff = false;
-    $("reviewError").hidden = true;
-    updateDiagnosisUI();
+  async function notifyAgain() {
+    const button = $("notifyAgain");
+    const id = state.review?.id;
+    if (!id) return;
+    button.disabled = true;
+    try {
+      const response = await request(`/api/cases/${id}/notify`, {});
+      if (id === state.review?.id && state.review.status === "requested") applyReview(response);
+    } catch (error) {
+      if (id === state.review?.id) reportError(error, $("directorError"));
+    } finally {
+      button.disabled = false;
+    }
   }
 
-  function handoff() {
-    if (!state.confirmed) return;
-    state.handedOff = true;
-    updateHandoffButtons();
-    showToast("상담실장에게 인계되었습니다. 실제 서버 저장은 연결 전입니다.");
+  async function handoff() {
+    const id = state.review?.id;
+    if (!state.review?.result || state.review.handedOff) return;
+    if (!window.confirm("이 진단 결과의 상담 인계를 기록할까요?")) return;
+    handoffButton.disabled = footerHandoffButton.disabled = true;
+    try {
+      const result = await request(`/api/cases/${id}/handoff`, {});
+      if (id !== state.review?.id) return;
+      applyReview(result);
+      showToast("상담 인계가 완료되었습니다.");
+    } catch (error) {
+      if (id !== state.review?.id) return;
+      reportError(error, $("directorError"));
+      updateHandoffButtons();
+    }
   }
 
-  [$("diagnosisStartButton"), $("heroStartButton")].forEach((button) => button.addEventListener("click", () => showView("upload")));
+  async function openSavedCase(id) {
+    const version = ++viewVersion;
+    try {
+      const item = await request(`/api/cases/${id}`);
+      if (version !== viewVersion || activeView !== "cases") return;
+      clearPhotos();
+
+      state.photos = Array.from({ length: item.photoCount }, (_, index) => ({
+        id: String(index),
+        url: roleUrl(`/api/cases/${item.id}/photos/${index}`).href
+      }));
+      state.primaryPhotoId = String(item.primaryIndex);
+      state.suggestedStage = item.suggestedStage;
+
+      $("analysisDate").textContent = formatTime(item.createdAt);
+      $("backUploadButton").hidden = true;
+      renderPatientGallery();
+      applyReview(item);
+      showView("result");
+      watchReview();
+    } catch (error) {
+      if (version === viewVersion) reportError(error, $("casesError"));
+    }
+  }
+
+  async function showCaseList() {
+    clearAnalysisTimers();
+    clearPhotos();
+    showView("cases");
+    const version = viewVersion;
+    $("casesError").hidden = true;
+    try {
+      const cases = await request("/api/cases");
+      if (version !== viewVersion) return;
+      buildCaseList($("counselorCases"), cases, openSavedCase);
+    } catch (error) {
+      if (version === viewVersion) reportError(error, $("casesError"));
+    }
+  }
+
+  function openUpload() {
+    clearAnalysisTimers();
+    if (state.review || activeView === "cases") clearPhotos();
+    else resetDirectorReview();
+    renderUploadPhotos();
+    showView("upload");
+  }
+
+  [$("diagnosisStartButton"), $("heroStartButton")].forEach((button) => button.addEventListener("click", openUpload));
   $("photoPickerButton").addEventListener("click", () => photoInput.click());
-  $("loadSampleButton").addEventListener("click", loadSamplePhotos);
+
   photoInput.addEventListener("change", (event) => { addPhotos(event.target.files); event.target.value = ""; });
 
   ["dragenter", "dragover"].forEach((name) => uploadZone.addEventListener(name, (event) => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
     event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
     uploadZone.classList.add("is-dragover");
   }));
-  ["dragleave", "drop"].forEach((name) => uploadZone.addEventListener(name, (event) => {
+  uploadZone.addEventListener("dragleave", (event) => {
+    if (!uploadZone.contains(event.relatedTarget)) uploadZone.classList.remove("is-dragover");
+  });
+  uploadZone.addEventListener("drop", (event) => {
     event.preventDefault();
     uploadZone.classList.remove("is-dragover");
-  }));
-  uploadZone.addEventListener("drop", (event) => addPhotos(event.dataTransfer.files));
+    addPhotos(event.dataTransfer?.files);
+  });
 
   $("backHomeButton").addEventListener("click", () => showView("home"));
   $("cancelUploadButton").addEventListener("click", () => {
@@ -716,18 +831,143 @@
     clearPhotos();
     showView("home");
   });
-  $("backUploadButton").addEventListener("click", () => showView("upload"));
+  $("backUploadButton").addEventListener("click", openUpload);
   analyzeButton.addEventListener("click", startAnalysis);
-  reviewForm.addEventListener("submit", confirmReview);
-  stageSelect.addEventListener("change", previewStageChange);
+  $("directorStartButton").addEventListener("click", startDirectorReview);
+  $("notifyAgain").addEventListener("click", notifyAgain);
+  $("caseListButton").addEventListener("click", showCaseList);
+  $("refreshRequests").addEventListener("click", showCaseList);
   handoffButton.addEventListener("click", handoff);
   footerHandoffButton.addEventListener("click", handoff);
-  $("printButton").addEventListener("click", () => window.print());
+  // Only render printable content during the trusted confirmed-result action.
+  function resultPage(record) {
+    const result = record.result;
+    const sheet = document.createElement("section");
+    sheet.id = "confirmedReport";
+    const node = (parent, tag, value, type) => {
+      const item = document.createElement(tag);
+      if (value) item.textContent = value;
+      if (type) item.className = type;
+      parent.append(item);
+      return item;
+    };
+    function page(title) {
+      const part = node(sheet, "article", "", "report-part");
+      const header = node(part, "header");
+      node(header, "b", "LESHINE   /   르샤인 두피센터");
+      node(header, "span", "접수번호 " + record.ticket + "   ·   " + formatTime(result.confirmedAt));
+      node(part, "h1", title);
+      return part;
+    }
+    const main = page("두피 진단 결과");
+    const data = stageData[result.stage];
+    node(main, "h2", result.stage + "단계   " + data.name + "   ·   " + result.doctorName + " 확정");
+    node(main, "p", data.summary);
+    const pictures = node(main, "div", "", "report-photos");
+    function photoURL(index) {
+      return roleUrl("/api/cases/" + record.id + "/photos/" + index).href;
+    }
+    for (let i = 0; i < record.photoCount; i++) {
+      const figure = node(pictures, "figure");
+      const img = node(figure, "img");
+      img.src = photoURL(i);
+      img.alt = "촬영 사진 " + (i+1);
+      node(figure, "figcaption", img.alt + (record.primaryIndex === i ? " · 대표" : ""));
+    }
+    const group = node(main, "div", "", "report-scores");
+    for (const metric of metricDefinitions) {
+      const score = result.scores[metric.key];
+      const cell = node(group, "div");
+      node(cell,"b", metric.label + "   " + score + " / 100");
+      node(cell,"span", bandFor(score).label + " · 사진 " + (result.photoIndices[metric.key]+1));
+      node(cell,"p",data.metrics[metric.key]);
+    }
+    node(main, "h2", "원장님 소견");
+    node(main, "p", result.chart, "report-chart");
+    const plan = treatmentGuidelines[result.stage];
+    const treatment = node(main, "div", "", "report-plan");
+    node(treatment, "h2", "권고 치료");
+    node(treatment, "p", "기본 치료    " + plan.required + "   " + plan.count);
+    node(treatment, "p", "강화 치료    " + plan.enhanced);
+    const reference = page("두피 단계 비교");
+    const copy = target => {
+      const clone = document.querySelector(target).cloneNode(true);
+      clone.removeAttribute("id");
+      clone.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"));
+      return clone;
+    };
+    reference.append(copy("#current-result .stage-reference"));
+    const progression = copy("#progression");
+    progression.querySelector('[data-progression-card="current"] img').src = photoURL(record.primaryIndex);
+    reference.append(progression, copy("#healthy-comparison"));
+    return sheet;
+  }
+
+  function clearPrint() {
+    document.body.classList.remove("print-preview");
+    $("confirmedReport")?.remove();
+  }
+  window.addEventListener("afterprint", clearPrint);
+  window.addEventListener("pagehide", clearPrint);
+  $("printButton").addEventListener("click", async (event) => {
+    if (!event.isTrusted || activeView !== "result" || !state.review?.result || $("counselorWorkspace").hidden) return;
+    const id = state.review.id;
+    const version = viewVersion;
+    const stillOpen = () => version === viewVersion && state.review?.id === id && activeView === "result" && !$("counselorWorkspace").hidden;
+    $("printButton").disabled = true;
+    let sheet;
+    try {
+      const record = await request("/api/cases/" + id);
+      if (!stillOpen()) return;
+      if (record.id !== id || !record.result || record.status !== "complete" || record.result.stage !== state.finalStage) throw new Error("확정된 진단을 다시 열어주세요.");
+      sheet = resultPage(record);
+      await Promise.all(Array.from(sheet.querySelectorAll("img"), img => img.decode()));
+      if (!stillOpen()) return;
+      clearPrint();
+      document.body.appendChild(sheet);
+      document.body.classList.add("print-preview");
+      window.print();
+    } catch (err) {
+      if (stillOpen()) reportError(err.name === "EncodingError" ? new Error("인쇄할 사진을 불러올 수 없습니다. 접속을 확인하고 다시 시도해주세요.") : err, $("directorError"));
+    } finally {
+      if (sheet && sheet === $("confirmedReport")) clearPrint();
+      if (stillOpen()) $("printButton").disabled = false;
+    }
+  });
 
   window.addEventListener("beforeunload", () => {
     state.photos.forEach((photo) => { if (photo.ownedUrl) URL.revokeObjectURL(photo.url); });
   });
 
   renderUploadPhotos();
-  renderStageReference();
+
+
+  if (location.protocol === "file:") {
+    $("launchNotice").hidden = false;
+  } else {
+    mountAccount("counselor", (user) => {
+      $("counselorWorkspace").hidden = false;
+
+      $("photoRule").textContent = "파일을 선택하면 이 PC에서 분석합니다. 원장님에게 요청할 때 사진 사본이 서버에 저장됩니다. 촬영 프로그램의 원본은 삭제되지 않습니다.";
+      const select = $("assignedDoctor");
+      select.replaceChildren(...user.doctors.map((doctor) => {
+        const option = new Option(doctor.active ? doctor.name : `${doctor.name} (미정)`, doctor.id);
+        option.disabled = !doctor.active;
+        return option;
+      }));
+      select.value = user.defaultDoctor;
+      showView("home");
+    }, () => {
+      clearAnalysisTimers();
+      clearPhotos();
+      $("counselorCases").replaceChildren();
+      $("patientGallery").replaceChildren();
+      $("thumbnailStrip").replaceChildren();
+      $("metricGrid").replaceChildren();
+
+      $("treatmentPatientImage").replaceChildren();
+      document.querySelectorAll("img[data-reference]").forEach(img => img.removeAttribute("src"));
+      $("counselorWorkspace").hidden = true;
+    });
+  }
 })();

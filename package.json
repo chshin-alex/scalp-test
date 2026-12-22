@@ -1,0 +1,13 @@
+{
+  "name": "leshine-scalp-review",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "init": "node init.cjs",
+    "start": "node start-network.cjs service",
+    "test": "node tests/network.cjs && node tests/workflow.cjs",
+    "test:ui": "node qa-smoke.cjs"
+  },
+  "dependencies": { "web-push": "4.0.0" }
+}
