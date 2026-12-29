@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#18332b">
   <title>르샤인 CRM · 모바일 알림 설정</title>
-  <link rel="icon" href="/assets/crm-192.png">
-  <link rel="apple-touch-icon" href="/assets/crm-192.png">
-  <link rel="manifest" href="/review/manifest.webmanifest">
-  <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/review/review.css">
-  <script src="/review/client.js" defer></script>
-  <script src="/review/mobile-setup.js" defer></script>
+  <link rel="icon" href="/assets/crm-192.png?doctor-ui">
+  <link rel="apple-touch-icon" href="/assets/crm-192.png?doctor-ui">
+  <link rel="manifest" href="/review/manifest.webmanifest?doctor-ui">
+  <link rel="stylesheet" href="/styles.css?doctor-ui">
+  <link rel="stylesheet" href="/review/review.css?doctor-ui">
+  <script src="/review/client.js?doctor-ui" defer></script>
+  <script src="/review/mobile-setup.js?doctor-ui" defer></script>
 </head>
 <body class="doctor-page">
   <main class="doctor-shell">
@@ -30,14 +30,36 @@
     <section class="doctor-card mobile-setup" id="mobileSetup" aria-labelledby="mobileSetupHeading" hidden>
       <div class="workspace-heading">
         <h1 id="mobileSetupHeading">모바일 알림 설정</h1>
-        <a class="secondary-button" href="/doctor">원장님 진단으로 돌아가기</a>
+        <a class="secondary-button" href="/doctor">진단 목록</a>
       </div>
       <p class="draft-label" id="mobileSetupMode"></p>
       <div class="mobile-setup-grid">
-        <section class="mobile-setup-step" aria-labelledby="mobilePhoneHeading">
-          <h2 id="mobilePhoneHeading">1. 휴대폰 번호 등록</h2>
+        <section class="mobile-setup-step mobile-setup-device" aria-labelledby="mobileDeviceHeading">
+          <h2 id="mobileDeviceHeading">1. 이 기기에서 알림 받기</h2>
+          <p id="mobileDeviceStatus" class="mobile-setup-status" role="status"></p>
+          <p id="mobileDeviceHelp"></p>
+          <div class="mobile-setup-actions">
+            <button type="button" class="primary-button" id="enablePush">이 기기 알림 켜기</button>
+          </div>
+        </section>
+        <section class="mobile-setup-step mobile-setup-test" aria-labelledby="mobileTestHeading">
+          <h2 id="mobileTestHeading">2. 테스트 알림 확인</h2>
+          <p id="mobileTestStatus" class="mobile-setup-status" role="status"></p>
+          <p id="mobileTestHelp">테스트를 보내고 10분 안에 알림을 눌러 ‘수신 확인’을 선택하세요. 테스트에 환자 정보는 포함되지 않습니다.</p>
+          <div class="mobile-setup-actions">
+            <button type="button" class="primary-button" id="confirmMobileTest" hidden>수신 확인</button>
+            <button type="button" class="primary-button" id="sendMobileTest">테스트 알림 보내기</button>
+          </div>
+        </section>
+        <details class="mobile-setup-step mobile-setup-details">
+          <summary>접속 주소와 휴대폰 번호 관리</summary>
+          <label>원장님 접속 주소
+            <input id="mobileAddress" type="url" readonly>
+          </label>
+          <button type="button" class="secondary-button" id="copyMobileAddress">주소 복사</button>
+          <p id="mobilePhoneStatus" class="mobile-setup-status" role="status"></p>
           <form id="mobilePhoneForm" autocomplete="off">
-            <label>원장님 휴대폰 번호
+            <label>휴대폰 번호 (선택)
               <input id="mobilePhone" type="tel" inputmode="tel" maxlength="24" placeholder="010-0000-1234" required aria-describedby="mobilePhoneHelp">
             </label>
             <p id="mobilePhoneHelp">기기를 구분할 수 있도록 번호 끝 4자리만 보관합니다.</p>
@@ -45,29 +67,7 @@
               <button type="submit" class="primary-button">번호 등록</button>
             </div>
           </form>
-          <p id="mobilePhoneStatus" class="mobile-setup-status" role="status"></p>
-        </section>
-        <section class="mobile-setup-step" aria-labelledby="mobileDeviceHeading">
-          <h2 id="mobileDeviceHeading">2. 원장 휴대폰에서 연결</h2>
-          <label>원장 접속 주소
-            <input id="mobileAddress" type="url" readonly>
-          </label>
-          <p id="mobileDeviceHelp"></p>
-          <div class="mobile-setup-actions">
-            <button type="button" class="secondary-button" id="copyMobileAddress">주소 복사</button>
-            <button type="button" class="primary-button" id="enablePush">이 기기 알림 켜기</button>
-          </div>
-          <p id="mobileDeviceStatus" class="mobile-setup-status" role="status"></p>
-        </section>
-        <section class="mobile-setup-step mobile-setup-test" aria-labelledby="mobileTestHeading">
-          <h2 id="mobileTestHeading">3. 테스트 알림으로 수신 확인</h2>
-          <p id="mobileTestHelp">등록한 기기로 테스트 알림을 보낸 뒤, 휴대폰에서 알림을 열고 수신을 확인합니다.</p>
-          <div class="mobile-setup-actions">
-            <button type="button" class="primary-button" id="sendMobileTest">테스트 알림 보내기</button>
-            <button type="button" class="primary-button" id="confirmMobileTest" hidden>수신 확인</button>
-          </div>
-          <p id="mobileTestStatus" class="mobile-setup-status" role="status"></p>
-        </section>
+        </details>
       </div>
       <p id="mobileSetupFeedback" role="status" class="mobile-setup-status"></p>
       <p id="mobileSetupError" role="alert" class="workflow-error" hidden></p>

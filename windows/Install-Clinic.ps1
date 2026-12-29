@@ -33,7 +33,8 @@ function Install-ClinicFiles {
     Assert-RegularPath $npm
     $files=@('package.json','package-lock.json','server.cjs','start-network.cjs','init.cjs','admin.cjs','manage.ps1',
              'index.html','doctor.html','mobile-settings.html','styles.css','app.js','reference-model.js','scalp-classifier.js',
-             'review\manifest.webmanifest','review\review.css','assets\crm-192.png','assets\crm-512.png')
+             'review\manifest.webmanifest','review\review.css','assets\crm-192.png','assets\crm-512.png',
+             'assets\healthy-comparison.jpg','assets\severe-comparison.jpg')
     foreach($subdir in @('','review')){
         $folder=if($subdir){Join-Path $source $subdir}else{$source}
         Assert-RegularPath $folder
@@ -45,7 +46,9 @@ function Install-ClinicFiles {
         }
     }
     Assert-RegularPath "$source\assets"
-    foreach($stage in '0','1','1-plus','2','2-plus','3','3-plus','4','4-plus'){$files+="assets\stage-$stage.jpg"}
+    foreach($stage in '0','1','1-plus','2','2-plus','3','3-plus','4','4-plus'){
+        $files+=@("assets\stage-$stage.jpg","assets\reference-$stage.jpg")
+    }
     $files=@($files | Sort-Object -Unique)
     foreach($f in $files){Assert-RegularPath (Join-Path $source $f)}
     New-Item -ItemType Directory -Path $root | Out-Null

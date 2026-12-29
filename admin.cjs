@@ -2,7 +2,7 @@
 // Local Windows administrator only. No web route or server-side API for these operations.
 const fs=require("node:fs"),path=require("node:path");
 const {DatabaseSync}=require("node:sqlite");
-const root=__dirname;
+const root=path.resolve(__dirname,"../..");
 const cfg=JSON.parse(fs.readFileSync(path.join(root,"netbird.json"),"utf8").replace(/^\uFEFF/,""));
 const slots=require("./slots.cjs")(cfg);
 const dir=path.join(root,"private","photo-v1");

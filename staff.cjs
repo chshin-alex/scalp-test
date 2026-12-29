@@ -26,9 +26,11 @@ function staffStore(dir,registered=[]) {
       if(action!=="activate" && action!=="reset") throw Error("작업을 확인하세요.");
       if((action==="activate")!==!row.name) throw Error("배정된 계정은 다른 사람에게 넘길 수 없습니다. 기존 직원은 비밀번호 재설정을 사용하세요.");
       const title=row.name || String(name||"").trim().normalize("NFC");
-      if(!/^[\p{L}\p{N} ._-]{2,32}$/u.test(title) || !title.trim() || db.prepare("SELECT id FROM staff WHERE name=? AND id<>?").get(title,id))
-        throw Error("직원 이름 또는 구분명이 중복되거나 올바르지 않습니다.");
-      if(typeof password!=="string" || password.length<12 || password.length>100 || !/\S/.test(password) || password.toLowerCase().includes(id)) throw Error("아이디를 포함하지 않는 12~100자 비밀번호를 입력하세요.");
+      if(!/^[\p{L}\p{N} ._-]{2,32}$/u.test(title) || !title.trim())
+        throw Error("직원 이름은 2~32자로 입력하세요. 문자와 숫자, 공백, 마침표, 밑줄, 붙임표를 사용할 수 있습니다.");
+      if(db.prepare("SELECT id FROM staff WHERE name=? AND id<>?").get(title,id))
+        throw Error("직원 이름이 이미 등록되어 있습니다. 같은 직원은 기존 아이디를 사용하세요.");
+      if(typeof password!=="string" || Array.from(password).length<6 || password.length>100 || !/\S/.test(password) || password.toLowerCase().includes(id)) throw Error("아이디를 포함하지 않는 6~100자 비밀번호를 입력하세요.");
       const salt=randomBytes(16).toString("hex");
       const hash=scryptSync(password,salt,64).toString("hex");
       const result=db.prepare("UPDATE staff SET name=?,active=1,salt=?,passwordHash=?,version=version+1 WHERE id=? AND version=?").run(title,salt,hash,id,row.version);

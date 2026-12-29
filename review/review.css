@@ -1,4 +1,13 @@
 [hidden] { display: none !important; }
+.release-note {
+  padding: 10px 16px;
+  background: #e0f2eb;
+  color: #18352c;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.5;
+}
+@media print { .release-note { display: none !important; } }
 
 .standalone-login { margin: clamp(24px, 10vh, 100px) auto; }
 .login-card, .doctor-card {
@@ -158,6 +167,32 @@
 @media print { .mobile-setup { display: none !important; } }
 
 .mobile-setup #mobileSetupHeading { font-size: clamp(20px, 3vw, 26px); }
+.mobile-setup-grid .mobile-setup-step { min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.mobile-setup-grid .mobile-setup-test { grid-column: auto; }
+.mobile-setup-details { grid-column: 1 / -1; }
+.mobile-setup-details summary { color: #38564b; cursor: pointer; font-weight: 700; }
+.mobile-setup-details[open] summary, .mobile-setup-details input { margin-bottom: 12px; }
+.mobile-setup.is-confirming .mobile-setup-test { order: -1; background: #edf9f1; border-color: #8abd9b; }
+.mobile-setup-actions:has(> button:only-child[hidden]) { display: none; }
+.mobile-setup .workspace-heading { flex-wrap: wrap; }
+.mobile-setup .mobile-setup-actions button { min-height: 44px; }
+#clinicConnection {
+  box-sizing: border-box; display: flex; align-items: center; gap: 14px;
+  padding: 14px 16px; background: #193f37; color: white; font-size: 14px;
+  line-height: 1.55; word-break: keep-all; margin: 12px auto;
+  max-width: min(640px, calc(100% - 28px)); border-radius: 14px;
+  position: sticky; top: max(10px, env(safe-area-inset-top)); z-index: 25;
+  box-shadow: 0 6px 20px #092c211f;
+}
+#clinicConnection button {
+  flex: none; min-height: 44px; padding: 8px 12px; border-radius: 9px; border: 0;
+  background: white; color: #154c3c; font: inherit; font-weight: 700; cursor: pointer;
+}
+@media (max-width: 480px) {
+  #clinicConnection { flex-direction: column; gap: 10px; align-items: stretch; }
+  .mobile-setup-actions button { width: 100%; }
+}
+@media print { #clinicConnection { display: none !important; } }
 .doctor-workspace #doctorMetricsSection .doctor-metrics { grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); }
 .doctor-workspace #caseWorkspace { scroll-margin-top: 16px; }
 
@@ -209,4 +244,27 @@
   #confirmedReport .hair-stats{margin:3pt 0}
   #confirmedReport .hair-stats>div{padding:3pt}
   #confirmedReport .hair-stats b{font-size:10pt}
+}
+
+
+
+#doctorInstallTip {
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border: 1px solid #ccdfd4;
+  border-radius: 12px;
+  background: #eff7f2;
+  color: #25473c;
+  font-size: 14px;
+  line-height: 1.55;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.login-card #doctorInstallTip { margin: 18px 0 0; }
+#doctorInstallTitle { color: #18332b; font-size: 15px; }
+#doctorInstallTip ol { margin: 7px 0 0; padding-inline-start: 1.4em; }
+#doctorInstallTip li + li { margin-top: 5px; }
+#doctorInstallTip li::marker { color: #236349; font-weight: 700; }
+@media (display-mode: standalone), print {
+  #doctorInstallTip { display: none !important; }
 }

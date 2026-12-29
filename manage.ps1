@@ -4,9 +4,8 @@ param([switch]$First,[switch]$History)
 $ErrorActionPreference='Stop'
 $env:NODE_OPTIONS=$null
 $env:NODE_PATH=$null
-[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-$node=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'nodejs\node.exe'
-if(!(Test-Path -LiteralPath $node)){throw '시스템용 Node.js 설치 경로를 확인하세요.'}
+$root=Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$node=Join-Path $root 'runtime\node.exe'
 $script=Join-Path $PSScriptRoot 'admin.cjs'
 function Read-StaffList {
   $out=& $node $script list
@@ -70,18 +69,27 @@ function Initialize-StaffAccount {
   }else{
     Write-Host "이 PC의 상담실 개인 아이디는 $id 입니다." -ForegroundColor Green
     Write-Host '직원 본인의 이름 또는 병원에서 구분할 수 있는 직원명을 입력하세요. 환자 이름은 입력하지 마세요.'
-    $name=Read-Host '직원 이름 (2~32자, Enter만 누르면 취소)'
-    if(!$name){return}
+    while($true){
+      $name=(Read-Host '직원 이름 (2~32자, Enter만 누르면 취소)').Trim().Normalize()
+      if(!$name){return}
+      $existing=$people|Where-Object {$_.name -ceq $name}
+      if(!$existing){break}
+      Write-Host "이미 등록된 이름입니다. 기존 아이디는 $($existing.id)입니다. 같은 직원이면 Enter로 종료하고 기존 아이디를 사용하세요." -ForegroundColor Yellow
+    }
   }
   while($true){
-    Write-Host '상담실 직원 본인이 12~100자 비밀번호를 정하세요. 아이디는 넣지 마세요. 채팅에 보내지 마세요.'
+    Write-Host '상담실 직원 본인이 6~100자 비밀번호를 정하세요. 15자 이상을 권장합니다. 아이디는 넣지 마세요. 채팅에 보내지 마세요.'
     $one=Read-Host '새 비밀번호' -AsSecureString
     $two=Read-Host '비밀번호 다시 입력' -AsSecureString
     try{
       $p1=[Net.NetworkCredential]::new('',$one).Password
       $p2=[Net.NetworkCredential]::new('',$two).Password
-      if($p1 -cne $p2 -or $p1.Length -lt 12 -or $p1.Length -gt 100 -or $p1 -match $id -or [string]::IsNullOrWhiteSpace($p1)){
-        Write-Host '입력 내용이 일치하지 않거나 길이 조건에 맞지 않습니다. 다시 입력하세요.' -ForegroundColor Yellow
+      if($p1 -cne $p2){
+        Write-Host '두 비밀번호가 다릅니다. 다시 입력하세요.' -ForegroundColor Yellow
+        continue
+      }
+      if($p1.Length -lt 6 -or $p1.Length -gt 100 -or $p1 -match $id -or [string]::IsNullOrWhiteSpace($p1)){
+        Write-Host '아이디를 포함하지 않는 6~100자 비밀번호를 입력하세요.' -ForegroundColor Yellow
         continue
       }
       Invoke-StaffChange @{id=$id;action=$action;name=$name;password=$p1}

@@ -7,7 +7,8 @@ const fs = require("node:fs");
 const { randomBytes, scrypt, timingSafeEqual, createHash } = require("node:crypto");
 const { promisify } = require("node:util");
 const { DatabaseSync } = require("node:sqlite");
-const { stages, metrics, completeScores, includesDefaultChartClaim, defaultChartNote, chartLimit } = require("./review/shared.js");
+const { stages, metrics, completeScores, includesDefaultChartClaim, defaultChartNote, chartLimit,
+  parsePatient, patientPreview, maxPhotosPerMetric, parsePhotoGroups } = require("./review/shared.js");
 const { sanitizeSubscription, sendPush, generateKeys } = require("./review/push.cjs");
 
 const source = __dirname;
@@ -23,10 +24,13 @@ if (proxy && (host !== "127.0.0.1" || !secure || !new URL(origin).hostname.endsW
     new URL(origin).port || process.env.SCALP_TLS_CERT || process.env.SCALP_TLS_KEY)) {
   throw new Error("비공개 연결에 사용할 로컬 주소와 Tailscale HTTPS 주소를 확인하세요.");
 }
+const defaultDoctor = "kwon";
 const day = 86_400_000;
 const cookieName = req => req.socket.encrypted ? "__Host-leshine" : "leshine_local";
 const duration = 400 * day;
 const maxPhoto = 2 * 1024 * 1024;
+const maxEncodedPhoto = Math.ceil(maxPhoto / 3) * 4;
+const maxUpload = metrics.length * maxPhotosPerMetric * maxEncodedPhoto + 16_384;
 const maxChart = chartLimit;
 const caseIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const apiPrefix = "/api/";
@@ -41,8 +45,7 @@ if (!secure && (!["127.0.0.1", "::1", "localhost"].includes(host) ||
 if (process.platform !== "win32") process.umask(0o077);
 fs.mkdirSync(data, { recursive: true, mode: 0o700 });
 const accounts = JSON.parse(fs.readFileSync(path.join(base,"accounts.json"),"utf8")).filter(x=>x.role==="doctor" && x.active);
-const defaultDoctor = accounts[0]?.id;
-if (!defaultDoctor || accounts.some(x=>/^staff\d+$/i.test(x.id))) throw Error("Missing doctor account");
+if (!accounts.some(x=>x.id===defaultDoctor)) throw Error("Missing doctor account");
 const slots=require("./slots.cjs")(JSON.parse(fs.readFileSync(path.join(base,"..","netbird.json"),"utf8").replace(/^\uFEFF/,"")));
 const staff=require("./staff.cjs")(data,slots.map(x=>x.id));
 const activeAccount=id=>accounts.find(x=>x.id===id) || staff.lookup(id);
@@ -97,6 +100,18 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS photos (
     case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
     photo_index INTEGER NOT NULL, image BLOB NOT NULL, PRIMARY KEY(case_id, photo_index)
+  );
+  CREATE TABLE IF NOT EXISTS push_receipts (
+    case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+    proof TEXT, expires INTEGER NOT NULL, opened_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS case_patients (
+    case_id TEXT PRIMARY KEY NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    identity BLOB NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS case_photo_groups (
+    case_id TEXT PRIMARY KEY NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    grouping BLOB NOT NULL
   );
 `);
 const statements = new Map();
@@ -221,14 +236,29 @@ function ownedCase(id, account) {
   return item;
 }
 
-function publicCase(item, details = false) {
+function patientForCase(id) {
+  const row = sql("SELECT identity FROM case_patients WHERE case_id = ?").get(id);
+  return row ? vault.openPatient(id, row.identity) : null;
+}
+
+function photoGroupsForCase(id) {
+  const row = sql("SELECT grouping FROM case_photo_groups WHERE case_id = ?").get(id);
+  return row ? vault.openPhotoGroups(id, row.grouping) : null;
+}
+
+function publicCase(item, viewer = null) {
   const assigned = accounts.find(({ id }) => id === item.doctor);
   const summary = {
     id: item.id, status: item.status, createdAt: item.created, confirmedAt: item.confirmed,
     suggestedStage: item.suggested, assignedName: assigned?.name,
     ticket: item.id.slice(0,8).toUpperCase(), pushStatus: item.push_status, handedOff: Boolean(item.handed_off)
   };
-  if (details) {
+  if (viewer) {
+    if (viewer.role === "counselor" && viewer.id === item.counselor) {
+      summary.pushOpenedAt = sql("SELECT opened_at FROM push_receipts WHERE case_id = ?").get(item.id)?.opened_at || null;
+      const preview = patientPreview(patientForCase(item.id));
+      if (preview) summary.patientPreview = preview;
+    }
     summary.chartDraft = item.chart_draft || (item.result ? "" : chartDraft(item.suggested));
     summary.hasOfficialOpinion = Boolean(registeredOpinion(item.suggested)) && registeredOpinion(item.suggested) === summary.chartDraft;
     summary.stageDrafts = Object.fromEntries(stages.map((stage) => [stage, chartDraft(stage)]));
@@ -237,6 +267,8 @@ function publicCase(item, details = false) {
     summary.result = item.result ? vault.openResult(item) : null;
     summary.primaryIndex = item.primary_index;
     summary.photoCount = sql("SELECT count(*) AS quantity FROM photos WHERE case_id = ?").get(item.id).quantity;
+    const groups = photoGroupsForCase(item.id);
+    if (groups) summary.photoGroups = groups;
   }
   return summary;
 }
@@ -249,9 +281,16 @@ async function notifyDoctor(id, doctor) {
       AND (contact.doctor IS NULL OR contact.endpoint = device.endpoint)`).all(doctor, Date.now());
   let status = "unavailable";
   if (vapidDetails && devices.length) {
+    // This receipt is never a login credential. Only the assigned doctor can redeem it.
+    const receipt = issueToken();
+    const now = Date.now();
+    sql("DELETE FROM push_receipts WHERE expires < ? AND opened_at IS NULL").run(now);
+    sql(`INSERT INTO push_receipts(case_id,proof,expires) VALUES (?,?,?)
+         ON CONFLICT(case_id) DO UPDATE SET proof=excluded.proof,expires=excluded.expires
+         WHERE opened_at IS NULL`).run(id,hashToken(receipt),now+86400000);
     const responses = await Promise.all(devices.map(async (device) => {
       try {
-        await sendPush(JSON.parse(device.subscription), { caseId: id }, vapidDetails);
+        await sendPush(JSON.parse(device.subscription), { caseId: id, receipt }, vapidDetails);
         return true;
       } catch (error) {
         if ([404, 410].includes(error.statusCode)) sql("DELETE FROM push_devices WHERE endpoint = ? AND subscription = ?").run(device.endpoint, device.subscription);
@@ -264,22 +303,38 @@ async function notifyDoctor(id, doctor) {
 }
 
 async function createCase(req, res, account) {
-  const payload = await jsonBody(req, 17 * 1024 * 1024);
+  const payload = await jsonBody(req, maxUpload);
+  if (Object.hasOwn(payload,"sample") || payload.source !== "file-v2") {
+    fail(400, "화면을 새로 열고 직접 촬영한 사진을 항목별로 등록해 주세요.");
+  }
   const { id, suggestedStage, photos, primaryIndex, assignedDoctor = defaultDoctor } = payload;
   if (typeof id !== "string" || !caseIdPattern.test(id) || !stages.includes(suggestedStage) ||
-      !Array.isArray(photos) || photos.length < 1 || photos.length > 6 ||
-      !Number.isInteger(primaryIndex) || primaryIndex < 0 || primaryIndex >= photos.length) {
+      !Array.isArray(photos) || !Number.isInteger(primaryIndex) || primaryIndex < 0 || primaryIndex >= photos.length) {
     fail(400, "사진, 대표 사진과 제안 단계를 확인해주세요.");
   }
-  if (Object.hasOwn(payload,"sample") || payload.source!=="file-v1") fail(400,"화면을 새로 열고 직접 촬영한 사진을 선택해주세요.");
+  const photoGroups = parsePhotoGroups(payload.photoGroups, photos.length);
+  if (!photoGroups) fail(400, "민감성(붉음), 각질, 유분 항목마다 사진을 1~3장씩 등록해 주세요.");
+  const { patient, error } = parsePatient(payload.patient);
+  if (error) fail(400, error);
   if (activeAccount(assignedDoctor)?.role !== "doctor") fail(400, "현재 배정할 수 있는 원장님을 선택해주세요.");
   const existing = sql("SELECT * FROM cases WHERE id = ?").get(id);
   if (existing) {
     if (existing.counselor !== account.id) fail(409, "새 진단 요청으로 다시 시도해주세요.");
-    return send(res, 200, publicCase(existing, true));
+    const stored = patientForCase(id);
+    // A retry must reference the same pictures, even if an altered gallery uses identical indices.
+    if (stored?.name !== patient?.name || stored?.phone !== patient?.phone ||
+        existing.doctor !== assignedDoctor || existing.suggested !== suggestedStage ||
+        existing.primary_index !== primaryIndex || JSON.stringify(photoGroupsForCase(id)) !== JSON.stringify(photoGroups) ||
+        !photos.every((photo, index) => {
+          const row = sql("SELECT image FROM photos WHERE case_id = ? AND photo_index = ?").get(id, index);
+          return row && vault.openImage(id, index, row.image).toString("base64") === photo;
+        })) {
+      fail(409, "이미 다른 정보로 저장된 접수 건입니다. 진단 요청 목록을 확인해 주세요.");
+    }
+    return send(res, 200, publicCase(existing, account));
   }
   const images = photos.map((photo) => {
-    if (typeof photo !== "string" || photo.length > Math.ceil(maxPhoto / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(photo)) {
+    if (typeof photo !== "string" || photo.length > maxEncodedPhoto || !/^[A-Za-z0-9+/]+={0,2}$/.test(photo)) {
       fail(400, "전송할 사진 형식을 확인해주세요.");
     }
     const bytes = Buffer.from(photo, "base64");
@@ -294,10 +349,14 @@ async function createCase(req, res, account) {
     sql(`INSERT INTO cases (id, counselor, doctor, suggested, chart_draft, primary_index, status, push_status, created)
       VALUES (?, ?, ?, ?, ?, ?, 'requested', 'queued', ?)`)
       .run(id, account.id, assignedDoctor, suggestedStage, chartDraft(suggestedStage), primaryIndex, created);
+    if (patient) {
+      sql("INSERT INTO case_patients (case_id, identity) VALUES (?, ?)").run(id, vault.patient(id, patient));
+    }
+    sql("INSERT INTO case_photo_groups (case_id, grouping) VALUES (?, ?)").run(id, vault.photoGroups(id, photoGroups));
     images.forEach((bytes, index) => sql("INSERT INTO photos VALUES (?, ?, ?)").run(id, index, vault.image(id,index,bytes)));
   });
   journal(req,account,"upload",id);
-  send(res, 201, publicCase(ownedCase(id, account), true));
+  send(res, 201, publicCase(ownedCase(id, account), account));
   notifyDoctor(id, assignedDoctor).catch(() => {
     sql("UPDATE cases SET push_status = 'failed' WHERE id = ?").run(id);
   });
@@ -307,10 +366,15 @@ async function confirmCase(req, res, item, account) {
   if (item.status !== "reviewing") fail(409, "진료 중인 건을 열고 다시 확인해주세요.");
   const { route, stage, chart, scores, photoIndices, chartConfirmed } = await jsonBody(req);
   const count = sql("SELECT count(*) AS quantity FROM photos WHERE case_id = ?").get(item.id).quantity;
+  const groups = photoGroupsForCase(item.id);
   if (!["diagnosis", "patient"].includes(route) || !stages.includes(stage) ||
       !completeScores(scores) || !photoIndices || !metrics.every(({ key }) =>
         Number.isInteger(photoIndices[key]) && photoIndices[key] >= 0 && photoIndices[key] < count)) {
     fail(400, "최종 단계와 세 항목의 점수·사진을 모두 확인해주세요.");
+  }
+  if (groups && (Object.keys(photoIndices).length !== metrics.length ||
+      !metrics.every(({ key }) => photoIndices[key] === groups[key][0]))) {
+    fail(400, "등록된 항목별 대표 사진과 다릅니다. 원장님 화면을 새로 열어 주세요.");
   }
 
   if (route === "diagnosis" && item.chart_draft && chartDraft(item.suggested) !== item.chart_draft) {
@@ -333,7 +397,7 @@ async function confirmCase(req, res, item, account) {
     .run(confirmedAt, vault.result(item.id,result), item.id);
   if (!update.changes) fail(409, "이미 확정된 진단입니다. 요청 목록을 다시 확인해주세요.");
   journal(req,account,"confirm",item.id);
-  send(res, 200, publicCase(ownedCase(item.id, account), true));
+  send(res, 200, publicCase(ownedCase(item.id, account), account));
 }
 
 function mobileState(session, testId) {
@@ -344,14 +408,14 @@ function mobileState(session, testId) {
     WHERE contact.doctor = ? AND (sessions.account IS NULL OR (sessions.account = contact.doctor AND sessions.expires > ?))`).get(id, Date.now());
   // Keep the saved suffix visible after the selected device's session expires.
   const detail = contact || sql("SELECT phone_last4 FROM mobile_contacts WHERE doctor = ?").get(id);
-  const test = sql("SELECT * FROM mobile_tests WHERE doctor = ?").get(id);
+  const test = contact?.session ? sql("SELECT * FROM mobile_tests WHERE doctor = ? AND session = ?").get(id,contact.session) : null;
   const expired = test && Date.now() - test.created >= 600_000;
   const status = expired && test.status !== "confirmed" && test.status !== "failed" ? "expired" : test?.status;
   return {
     phoneLast4: detail?.phone_last4 || null,
     pushConfigured: Boolean(vapidDetails),
     https: Boolean(session.isTLS),
-    mobileUrl: vapidSubject ? `${vapidSubject}/doctor/mobile-settings` : null,
+    mobileUrl: vapidSubject ? `${vapidSubject.replace(/^https:\/\/([a-z0-9-]+\.lancert\.dev)(?=:)/i, "https://go.$1")}/doctor/mobile-settings` : null,
     linked: Boolean(contact?.session),
     thisDevice: contact?.session === session.hash,
     testStatus: status || null,
@@ -369,6 +433,14 @@ async function mobileApi(req, res, url, session) {
     return send(res, 200, mobileState(session, url.searchParams.get("test")));
   }
   if (req.method !== "POST") fail(405, "지원하지 않는 요청입니다.");
+
+  if (route === "/api/mobile-setup/app-open") {
+    if (!session.isTLS) fail(403,"병원 HTTPS 주소에서 열어주세요.");
+    const body = await jsonBody(req, 512);
+    if (body?.standalone !== true) fail(400,"홈 화면 앱에서 열어주세요.");
+    journal(req,session.account,"app_open");
+    return send(res,200,{});
+  }
 
   if (route === "/api/mobile-setup/phone") {
     const { phone } = await jsonBody(req, 1024);
@@ -457,11 +529,9 @@ async function api(req, res, url, requestOrigin) {
     const payload = await jsonBody(req);
     const subscription = sanitizeSubscription(payload);
     const bindMobile = payload.bindMobile === true;
-    if (bindMobile && !sql("SELECT 1 FROM mobile_contacts WHERE doctor = ?").get(account.id)) {
-      fail(409, "휴대폰 번호를 먼저 등록해주세요.");
-    }
     if (!subscription) fail(400, "지원하는 브라우저에서 알림을 다시 등록해주세요.");
     transaction(() => {
+      const prior = sql("SELECT endpoint FROM mobile_contacts WHERE doctor = ?").get(account.id);
       sql("DELETE FROM push_devices WHERE session = ? AND endpoint <> ?").run(session.hash, subscription.endpoint);
       sql("UPDATE mobile_contacts SET endpoint = NULL WHERE endpoint = ? AND doctor <> ?")
         .run(subscription.endpoint, account.id);
@@ -469,8 +539,9 @@ async function api(req, res, url, requestOrigin) {
         DO UPDATE SET session = excluded.session, subscription = excluded.subscription`)
         .run(subscription.endpoint, session.hash, JSON.stringify(subscription));
       if (bindMobile) {
-        sql("UPDATE mobile_contacts SET endpoint = ? WHERE doctor = ?").run(subscription.endpoint, account.id);
-        sql("DELETE FROM mobile_tests WHERE doctor = ?").run(account.id);
+        sql(`INSERT INTO mobile_contacts(doctor,phone_last4,endpoint) VALUES (?,'',?)
+             ON CONFLICT(doctor) DO UPDATE SET endpoint=excluded.endpoint`).run(account.id,subscription.endpoint);
+        if (prior?.endpoint !== subscription.endpoint) sql("DELETE FROM mobile_tests WHERE doctor = ?").run(account.id);
       }
     });
     return send(res, 200, {});
@@ -507,7 +578,7 @@ async function api(req, res, url, requestOrigin) {
   const item = ownedCase(id, account);
   if (!action && method === "GET") {
     journal(req,account,"case",id);
-    return send(res, 200, publicCase(item, true));
+    return send(res, 200, publicCase(item, account));
   }
   if (action === "photos" && method === "GET" && photoIndex !== undefined) {
     const picture = sql("SELECT image FROM photos WHERE case_id = ? AND photo_index = ?").get(id, Number(photoIndex));
@@ -518,17 +589,26 @@ async function api(req, res, url, requestOrigin) {
     return res.end(bytes);
   }
   if (action === "open" && method === "POST" && doctor) {
+    if (url.searchParams.get("via") === "push" && session.isTLS) {
+      const {receipt} = await jsonBody(req, 512);
+      if (typeof receipt === "string" && /^[\w-]{43}$/.test(receipt)) {
+        const clicked = sql(`UPDATE push_receipts SET proof = NULL, opened_at = ?
+          WHERE case_id = ? AND proof = ? AND expires > ? AND opened_at IS NULL`)
+          .run(new Date().toISOString(),id,hashToken(receipt),Date.now());
+        if (clicked.changes === 1) journal(req,account,"push_open",id);
+      }
+    }
     journal(req,account,"open",id);
     sql("UPDATE cases SET status = 'reviewing', opened = ? WHERE id = ? AND status = 'requested'")
       .run(new Date().toISOString(), id);
-    return send(res, 200, publicCase(ownedCase(id, account), true));
+    return send(res, 200, publicCase(ownedCase(id, account), account));
   }
   if (action === "confirm" && method === "POST" && doctor) return confirmCase(req, res, item, account);
   if (action === "notify" && method === "POST" && !doctor && item.status === "requested") {
     const updated = sql(`UPDATE cases SET push_status = 'queued'
       WHERE id = ? AND status = 'requested' AND push_status IN ('unavailable', 'failed')`).run(id);
     if (!updated.changes) fail(409, "이미 알림을 요청했습니다.");
-    send(res, 200, publicCase(ownedCase(id, account), true));
+    send(res, 200, publicCase(ownedCase(id, account), account));
     notifyDoctor(id, item.doctor).catch(() => {
       sql("UPDATE cases SET push_status = 'failed' WHERE id = ?").run(id);
     });
@@ -537,7 +617,7 @@ async function api(req, res, url, requestOrigin) {
   if (action === "handoff" && method === "POST" && !doctor && item.status === "complete") {
     journal(req,account,"handoff",id);
     sql("UPDATE cases SET handed_off = ? WHERE id = ? AND handed_off IS NULL").run(new Date().toISOString(), id);
-    return send(res, 200, publicCase(ownedCase(id, account), true));
+    return send(res, 200, publicCase(ownedCase(id, account), account));
   }
   fail(403, "이 단계에서 실행할 권한이 없습니다.");
 }
@@ -556,6 +636,27 @@ const publicFiles = new Map([
   ["/review/sw.js", ["review/sw.js", "text/javascript"]], ["/review/manifest.webmanifest", ["review/manifest.webmanifest", "application/manifest+json"]]
 ]);
 
+// Fingerprint this deployment once, independent of paths, clocks and clinic data.
+// A service restart with identical application files must not refresh open screens.
+function releaseId() {
+  const files = new Set([...publicFiles.values()].map(([name]) => name));
+  for (const file of ["server.cjs", "photo-store.cjs", "review/push.cjs", "slots.cjs", "staff.cjs", "activity.cjs"]) {
+    files.add(file);
+  }
+  for (const file of fs.readdirSync(path.join(source, "assets"))) {
+    if (/^(?:(?:stage|reference)-(?:0|[1-4](?:-plus)?)|(?:healthy|severe)-comparison)\.jpg$|^crm-(?:192|512)\.png$/.test(file)) {
+      files.add("assets/" + file);
+    }
+  }
+  const hash = createHash("sha256");
+  for (const file of [...files].sort()) {
+    const bytes = fs.readFileSync(path.join(source, file));
+    hash.update(file + "\0" + bytes.length + "\0").update(bytes);
+  }
+  return hash.digest("hex").slice(0, 24);
+}
+const release = releaseId();
+
 async function handle(req, res, requestOrigin = origin) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Leshine-Workflow", "photo-v1");
@@ -571,12 +672,15 @@ async function handle(req, res, requestOrigin = origin) {
     const url = new URL(req.url, requestOrigin);
     if (url.pathname === "/healthz" && req.method === "GET") {
       sql("SELECT 1").get();
+      res.setHeader("X-Leshine-Version", release);
       return send(res, 200, { service: "leshine-crm", ready: true });
     }
     if (url.pathname.startsWith(apiPrefix)) return await api(req, res, url, requestOrigin);
     if (!["GET", "HEAD"].includes(req.method)) fail(405, "지원하지 않는 요청입니다.");
     let file = publicFiles.get(url.pathname);
-    if (/^\/assets\/stage-(?:0|[1-4](?:-plus)?)\.jpg$/.test(url.pathname)) {
+    if (url.pathname === "/assets/healthy-comparison.jpg" ||
+        url.pathname === "/assets/severe-comparison.jpg" ||
+        /^\/assets\/(?:stage|reference)-(?:0|[1-4](?:-plus)?)\.jpg$/.test(url.pathname)) {
       if (!sessionFor(req,"counselor")) fail(401,"상담실 로그인이 필요합니다.");
       res.setHeader("Cross-Origin-Resource-Policy","same-origin");
       file = [url.pathname.slice(1),"image/jpeg"];
@@ -585,8 +689,14 @@ async function handle(req, res, requestOrigin = origin) {
     if (/^\/assets\/crm-(?:192|512)\.png$/.test(url.pathname)) file = [url.pathname.slice(1), "image/png"];
     if (!file) fail(404, "페이지를 찾을 수 없습니다.");
     const [filename, type] = file;
-    const bytes = await fs.promises.readFile(path.join(source, filename));
-    if (url.pathname === "/review/sw.js") res.setHeader("Service-Worker-Allowed", "/");
+    if (type === "text/html") res.setHeader("Server-Timing", 'leshine;desc="' + release + '"');
+    let bytes = await fs.promises.readFile(path.join(source, filename));
+    res.setHeader("X-Leshine-Version",release);
+    if (url.pathname === "/review/sw.js") {
+      res.setHeader("Service-Worker-Allowed", "/");
+      // A new public bundle also changes the worker bytes, so existing installs update.
+      bytes = Buffer.from(bytes.toString("utf8").replace("__CLINIC_BUILD__",release));
+    }
     res.writeHead(200, { "Content-Type": `${type}${/^text\/|^application\//.test(type) ? "; charset=utf-8" : ""}`, "Content-Length": bytes.length });
     res.end(req.method === "HEAD" ? undefined : bytes);
   } catch (error) {

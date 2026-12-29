@@ -36,6 +36,10 @@ module.exports = function makeVault(base, dir) {
     dbPath,
     image:(id,i,data)=>seal(data,"image/"+id+"/"+i),
     openImage:(id,i,data)=>read(data,"image/"+id+"/"+i),
+    patient:(id,value)=>seal(JSON.stringify(value),"patient/"+id),
+    openPatient:(id,data)=>JSON.parse(read(data,"patient/"+id).toString("utf8")),
+    photoGroups:(id,value)=>seal(JSON.stringify(value),"photo-groups/"+id),
+    openPhotoGroups:(id,data)=>JSON.parse(read(data,"photo-groups/"+id).toString("utf8")),
     result:(id,value)=>seal(JSON.stringify(value),"result/"+id).toString("base64"),
     openResult:(item)=>JSON.parse(read(Buffer.from(item.result,"base64"),"result/"+item.id).toString("utf8"))
   });

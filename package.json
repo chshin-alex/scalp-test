@@ -6,7 +6,7 @@
   "scripts": {
     "init": "node init.cjs",
     "start": "node start-network.cjs service",
-    "test": "node tests/network.cjs && node tests/workflow.cjs",
+    "test": "node tests/network.cjs && node tests/release.cjs && node tests/workflow.cjs",
     "test:ui": "node qa-smoke.cjs"
   },
   "dependencies": { "web-push": "4.0.0" }

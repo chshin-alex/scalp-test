@@ -78,7 +78,7 @@
     }
   }
 
-  function showList(message = "") {
+  function showList(message = "", load = true) {
     sequence++;
     item = null;
     activeRoute = null;
@@ -101,11 +101,14 @@
     listedCases = [];
     setError("");
     showNotice(message);
-    if (user) refreshList();
+    if (user && load) refreshList();
   }
 
-  function image(index, alt) {
+  function image(index, alt, priority = "auto") {
     const picture = document.createElement("img");
+    picture.fetchPriority = priority;
+    if (priority === "low") picture.loading = "lazy";
+    picture.decoding = "async";
     picture.src = roleUrl(`/api/cases/${item.id}/photos/${index}`);
     picture.alt = alt;
     return picture;
@@ -113,25 +116,43 @@
 
   function renderGallery() {
     const container = $("doctorGallery");
-    const full = image(item.primaryIndex, `두피 사진 ${item.primaryIndex + 1}`);
+    const full = image(item.primaryIndex, `두피 사진 ${item.primaryIndex + 1}`, "high");
     full.className = "doctor-gallery-main";
+    const caption = document.createElement("div");
+    caption.className = "draft-label";
+    caption.setAttribute("role", "status");
     const buttons = document.createElement("div");
     buttons.className = "doctor-photo-tabs";
+    buttons.setAttribute("role", "group");
+    buttons.setAttribute("aria-label", "등록한 두피 사진");
     for (let index = 0; index < item.photoCount; index++) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "thumbnail-button";
-      button.setAttribute("aria-label", `사진 ${index + 1} 보기`);
-      button.append(image(index, ""));
+      button.append(image(index, "", "low"));
+      let label = `사진 ${index + 1}`;
+      if (item.photoGroups) {
+        const metric = metrics.find(({ key }) => item.photoGroups[key].includes(index));
+        const representative = item.photoGroups[metric.key][0] === index;
+        label = `${metric.label} · ${representative ? "대표 " : ""}${label}`;
+        const tag = document.createElement("small");
+        tag.textContent = metric.label.split("(")[0] + (representative ? " · 대표" : "");
+        button.append(tag);
+        if (index === item.primaryIndex) full.alt = caption.textContent = label;
+      }
+      button.setAttribute("aria-label", `${label} 보기`);
       button.setAttribute("aria-pressed", String(index === item.primaryIndex));
       button.addEventListener("click", () => {
         full.src = roleUrl(`/api/cases/${item.id}/photos/${index}`);
-        full.alt = `두피 사진 ${index + 1}`;
+        full.alt = item.photoGroups ? label : `두피 ${label}`;
+        caption.textContent = label;
         for (const other of buttons.children) other.setAttribute("aria-pressed", String(button === other));
       });
       buttons.append(button);
     }
-    container.replaceChildren(full, buttons);
+    container.replaceChildren(full);
+    if (item.photoGroups) container.append(caption);
+    container.append(buttons);
   }
 
   function metricCard(metric, editable, values, indices) {
@@ -140,7 +161,7 @@
     card.dataset.metric = metric.key;
     const title = document.createElement("h3");
     title.textContent = metric.label;
-    const picture = image(indices[metric.key], `${metric.label} 검토 사진`);
+    const picture = image(indices[metric.key], `${metric.label} ${item.photoGroups ? "대표" : "검토"} 사진`);
     const selected = document.createElement("output");
     selected.className = "score-number";
     card.append(title, picture);
@@ -153,7 +174,7 @@
       card.append(selected, trackLabels());
       return card;
     }
-    if (item.photoCount > 1) {
+    if (!item.photoGroups && item.photoCount > 1) {
       const field = document.createElement("label");
       const choice = document.createElement("select");
       field.textContent = `${metric.label} 검토 사진`;
@@ -249,7 +270,7 @@
     $("savedScores").replaceChildren(...metrics.map((metric) => metricCard(metric, false, result.scores, result.photoIndices)));
   }
 
-  async function openCase(id, route) {
+  async function openCase(id, route, receipt = null) {
     const version = ++sequence;
     loadingList = false;
     nextButton.disabled = false;
@@ -257,14 +278,17 @@
     showNotice();
     try {
       const path = `/api/cases/${encodeURIComponent(id)}`;
-      const response = completedList ? await request(path) : await request(`${path}/open`, {});
+      const response = completedList ? await request(path) : receipt
+        ? await request(`${path}/open?via=push`, {receipt}) : await request(`${path}/open`, {});
       if (version !== sequence || !user) return;
       item = response;
       activeRoute = null;
       manual = { stage: item.suggestedStage, chart: item.chartDraft };
       diagnosisDraft = item.chartDraft;
       scores = {};
-      photoIndices = Object.fromEntries(metrics.map(({ key }, index) => [key, index < item.photoCount ? index : item.primaryIndex]));
+      photoIndices = Object.fromEntries(metrics.map(({ key }, index) => [
+        key, item.photoGroups ? item.photoGroups[key][0] : (index < item.photoCount ? index : item.primaryIndex)
+      ]));
       listSection.hidden = true;
       $("doctorTopbar").hidden = true;
       caseWorkspace.hidden = false;
@@ -362,6 +386,16 @@
   });
   refreshButton.addEventListener("click", () => refreshList());
   nextButton.addEventListener("click", () => refreshList({ more: true }));
+  window.addEventListener("clinic-resume", () => {
+    if (!user || submitting) return;
+    if (!listSection.hidden && !expandedList) refreshList();
+    if (!caseWorkspace.hidden && item) {
+      // Don't reset a draft or re-submit a review when returning from the VPN app.
+      for (const picture of caseWorkspace.querySelectorAll("img")) {
+        if (picture.complete && !picture.naturalWidth && picture.getAttribute("src")) picture.src = picture.src;
+      }
+    }
+  });
 
   mountAccount("doctor", async (account) => {
     user = account;
@@ -369,9 +403,11 @@
     const params = new URLSearchParams(location.search);
     const id = params.get("case");
     const route = params.get("path");
-    if (id || route) history.replaceState(null, "", completedList ? completedPath : inboxPath);
-    showList();
-    if (!completedList && id && /^[a-f\d-]{36}$/.test(id)) await openCase(id, route);
+    const receipt = /^#push=([\w-]{43})$/.exec(location.hash)?.[1];
+    if (id || route || receipt) history.replaceState(null, "", completedList ? completedPath : inboxPath);
+    const deepLink = !completedList && id && /^[a-f\d-]{36}$/.test(id);
+    showList("", !deepLink);
+    if (deepLink) await openCase(id, route, receipt);
     clearInterval(inboxTimer);
     inboxTimer = setInterval(() => {
       if (!completedList && !expandedList && !document.hidden) refreshList();

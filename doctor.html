@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#18332b">
   <title>르샤인 CRM · 원장님 진단</title>
-  <link rel="icon" href="/assets/crm-192.png">
-  <link rel="apple-touch-icon" href="/assets/crm-192.png">
-  <link rel="manifest" href="/review/manifest.webmanifest">
-  <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/review/review.css">
-  <script src="/review/shared.js" defer></script>
-  <script src="/review/client.js" defer></script>
-  <script src="/review/doctor.js" defer></script>
+  <link rel="icon" href="/assets/crm-192.png?doctor-ui">
+  <link rel="apple-touch-icon" href="/assets/crm-192.png?doctor-ui">
+  <link rel="manifest" href="/review/manifest.webmanifest?doctor-ui">
+  <link rel="stylesheet" href="/styles.css?doctor-ui">
+  <link rel="stylesheet" href="/review/review.css?doctor-ui">
+  <script src="/review/shared.js?doctor-ui" defer></script>
+  <script src="/review/client.js?doctor-ui" defer></script>
+  <script src="/review/doctor.js?doctor-ui" defer></script>
 </head>
 <body class="doctor-page">
   <main class="doctor-shell">
@@ -36,6 +36,7 @@
           <a class="secondary-button" href="/doctor/mobile-settings">모바일 알림 설정</a>
           <a class="secondary-button doctor-list-action" href="/doctor/completed">완료된 진료</a>
         </nav>
+        <aside id="doctorInstallTip" aria-labelledby="doctorInstallTitle" hidden></aside>
         <div class="workspace-heading">
           <h1 tabindex="-1">진단 요청</h1>
           <button class="secondary-button doctor-list-action" id="refreshCases" type="button">새로고침</button>
